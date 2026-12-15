@@ -1,7 +1,7 @@
 /* GTD — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -427,6 +427,7 @@ function vSettings(td) {
   <div class="fld"><span class="lb">準備期間の初期値（締切の何日前から印を付けるか）</span>
   <select class="sel" data-a="deflead">${LEADS.map(([n, l]) => `<option value="${n}"${S.meta.defaultLead === n ? ' selected' : ''}>${l}</option>`).join('')}${LEADS.some(l => l[0] === S.meta.defaultLead) ? '' : `<option selected value="${S.meta.defaultLead}">${S.meta.defaultLead}日前</option>`}<option value="custom">日数を指定…</option></select></div>
   ${hasHomeBar() ? `<div class="fld"><span class="lb">フッターの位置</span><label style="display:flex;align-items:center;gap:10px;min-height:44px"><input type="checkbox" data-a="flush"${S.meta.footerFlush ? ' checked' : ''} style="width:20px;height:20px;accent-color:var(--ac)">画面の下端に寄せる（ホームバーに重ねる）</label></div>` : ''}
+  <p class="k" style="margin:8px 0 0;font-size:12px">${screenInfo()}</p>
   <div class="dline" style="padding-top:16px"><span class="k">GTD v${VERSION}</span><button type="button" class="btn" data-a="update">最新版を確認</button></div>`;
   return { sub: 'ラベル・プロジェクト・バックアップ', title: '設定', body: b };
 }
@@ -915,7 +916,12 @@ $('#bksave').addEventListener('click', () => { $('#bkbar').classList.remove('on'
 $('#bklater').addEventListener('click', async () => { S.meta.backupSnooze = today(); await saveMeta(); $('#bkbar').classList.remove('on'); toast('明日またお知らせします'); });
 
 /* ---------- layout ---------- */
-function hasHomeBar() { const p = document.createElement('div'); p.style.cssText = 'position:fixed;bottom:0;height:env(safe-area-inset-bottom,0px);visibility:hidden'; document.body.appendChild(p); const h = p.offsetHeight; p.remove(); return h > 0; }
+function safeBottom() { const p = document.createElement('div'); p.style.cssText = 'position:fixed;bottom:0;height:env(safe-area-inset-bottom,0px);visibility:hidden'; document.body.appendChild(p); const h = p.offsetHeight; p.remove(); return h; }
+function hasHomeBar() { return safeBottom() > 0; }
+function screenInfo() { // shown in settings so a gap under the footer can be measured on the device
+  const a = $('#app').getBoundingClientRect(), t = $('#tabs').getBoundingClientRect();
+  return `画面 ${screen.width}×${screen.height} / 表示 ${innerWidth}×${innerHeight} / 下の安全領域 ${safeBottom()} / フッター ${Math.round(t.top)}–${Math.round(t.bottom)} / 全体 ${Math.round(a.bottom)}`;
+}
 function applyLayout() { document.documentElement.classList.toggle('flush', !!S.meta.footerFlush); }
 
 /* ---------- updates ---------- */

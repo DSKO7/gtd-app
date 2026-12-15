@@ -1,5 +1,5 @@
 /* Offline cache for the app shell. Bump CACHE when any file changes. */
-const CACHE = 'gtd-v0.3.0';
+const CACHE = 'gtd-v0.3.1';
 const FILES = ['./', 'index.html', 'app.css', 'app.js', 'manifest.webmanifest', 'fonts/inter-latin.woff2',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 // cache: 'reload' skips the browser's HTTP cache (GitHub Pages keeps files 10 min), so a new version really gets new files
