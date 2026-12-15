@@ -1,7 +1,7 @@
 /* GTD — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.3.2';
+const VERSION = '0.3.3';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);

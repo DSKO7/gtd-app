@@ -185,5 +185,3 @@ main{overflow:hidden;position:relative}
 @media(min-width:700px){:root{--m:32px;--fr:max(32px,calc((100vw - 720px)/2))}.view{padding-inline:max(32px,calc((100vw - 720px)/2))}.hdr,.tabs{padding-inline:max(32px,calc((100vw - 720px)/2))}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 
-/* iOS 26 home-screen apps can report a page shorter than the screen, leaving an empty band under the footer: stretch to the large viewport */
-@media (display-mode: standalone){#app{bottom:auto;height:max(100%,100lvh)}}
