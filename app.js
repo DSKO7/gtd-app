@@ -1,7 +1,7 @@
 /* GTD — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.3.3';
+const VERSION = '0.3.4';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -798,6 +798,7 @@ function fitSheet() { // keep sheet above the iOS keyboard
 $('#sheet').addEventListener('focusin', () => setTimeout(fitSheet, 0));
 $('#sheet').addEventListener('focusout', () => setTimeout(fitSheet, 0));
 window.visualViewport?.addEventListener('resize', fitSheet);
+window.addEventListener('resize', () => { if (cur().v === 'settings') render(); });
 window.visualViewport?.addEventListener('scroll', fitSheet);
 
 /* ---------- FAB: tap = text, long-press + slide = choose ---------- */

@@ -184,4 +184,6 @@ main{overflow:hidden;position:relative}
 
 @media(min-width:700px){:root{--m:32px;--fr:max(32px,calc((100vw - 720px)/2))}.view{padding-inline:max(32px,calc((100vw - 720px)/2))}.hdr,.tabs{padding-inline:max(32px,calc((100vw - 720px)/2))}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
-
+/* iOS home-screen app launched upright starts one status bar short (empty band at the bottom); a 100vh root makes iOS grow it to the full screen.
+   See github.com/LivingSparks10/ios-pwa-status-bar-gap */
+@media (display-mode: standalone),(display-mode: fullscreen){html,body{height:100vh}}
