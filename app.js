@@ -1,7 +1,7 @@
 /* GTD v0.1 — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.1.3';
+const VERSION = '0.1.4';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -101,9 +101,14 @@ function flushSub() {
   saveTask(newTask({ title: v, parentId: p.id, projectId: p.projectId, areaId: p.areaId, list: 'anytime', order: Date.now() }));
   return true;
 }
+// leftover dated tasks move forward to today when the day changes
+function rollover(td) {
+  for (const t of T()) if (active(t) && t.when && t.when < td && t.list !== 'someday') { t.when = td; saveTask(t); }
+}
 let lastDay = today();
 function render(anim) {
   flushSub();
+  if (today() !== lastDay) rollover(today());
   const td = today(); lastDay = td;
   const c = cur(); let h;
   switch (c.v) {
@@ -150,13 +155,15 @@ function row(t, td, o = {}) {
   if (o.ctx && p && !par) meta.push(`<span>${esc(p.title)}</span>`);
   if (o.ctx && !p && t.areaId && !par) meta.push(`<span>${esc(S.areas.get(t.areaId)?.title || '')}</span>`);
   if (ks.length) meta.push(o.nest ? `<span class="tg" data-a="fold" data-id="${t.id}">子タスク ${kd}/${ks.length} ${S.meta.collapsed[t.id] ? '▸' : '▾'}</span>` : `<span>子タスク ${kd}/${ks.length}</span>`);
+  const sch = o.child && !t.completedAt && (inToday(t, td) || inUpcoming(t, td)); // child already scheduled elsewhere: show quietly
+  if (sch) meta.push(`<span>${inToday(t, td) ? '今日' : '予定 ' + md(upKey(t, td))}</span>`);
   if (o.when && t.when && t.when > td) meta.push(`<span>${md(t.when)}に開始</span>`);
   if (t.notes) meta.push('<span>メモ</span>');
   if (t.audioId) meta.push('<span>● 録音</span>');
   const done = !!t.completedAt;
   return `<div class="row${o.child ? ' ch' : ''}" data-id="${t.id}">
     <button type="button" class="cb${done ? ' on' : ''}" data-a="check" data-id="${t.id}" aria-label="${done ? '未完了に戻す' : '完了'}"><i></i></button>
-    <div class="rb" data-a="open" data-id="${t.id}"><div class="tt${done ? ' dn' : ''}">${esc(t.title) || '<span class="k">（無題）</span>'}</div>${meta.length ? `<div class="mt">${meta.join('')}</div>` : ''}</div>
+    <div class="rb" data-a="open" data-id="${t.id}"><div class="tt${done ? ' dn' : sch ? ' dim' : ''}">${esc(t.title) || '<span class="k">（無題）</span>'}</div>${meta.length ? `<div class="mt">${meta.join('')}</div>` : ''}</div>
     <span>${done ? '' : badge(t.deadline, lead(t), td)}</span></div>`;
 }
 function nested(list, td, o = {}) {
@@ -224,8 +231,10 @@ function vProjects(td) {
   <div class="fld"><span class="lb">バックアップのお知らせ（その日を過ぎて開いたときに表示）</span><div class="dline">
   <select class="sel" data-a="bkplan">${Object.entries(BK_PLANS).map(([k, l]) => `<option value="${k}"${S.meta.backupPlan === k ? ' selected' : ''}>${l}</option>`).join('')}</select>
   <label class="k" style="display:flex;align-items:center;gap:8px;min-height:44px"><input type="checkbox" data-a="bkaudio"${S.meta.backupAudio ? ' checked' : ''} style="width:20px;height:20px;accent-color:var(--ac)">録音も含める</label></div></div>
+  <div class="btns" style="padding-top:0"><button type="button" class="btn" data-a="bktest">いますぐお知らせを表示して試す</button></div>
   <div class="btns"><button type="button" class="btn" data-a="export">書き出し</button><button type="button" class="btn" data-a="exportfull">録音も含めて書き出し</button><button type="button" class="btn" data-a="import">読み込み</button></div>
   <div class="sec"><span>設定</span><span></span></div>
+  ${hasHomeBar() ? `<div class="fld"><span class="lb">フッターの位置</span><label style="display:flex;align-items:center;gap:10px;min-height:44px"><input type="checkbox" data-a="flush"${S.meta.footerFlush ? ' checked' : ''} style="width:20px;height:20px;accent-color:var(--ac)">画面の下端に寄せる（ホームバーに重ねる）</label></div>` : ''}
   <div class="fld"><span class="lb">準備期間の初期値（締切の何日前から印を付けるか）</span>
   <select class="sel" data-a="deflead">${LEADS.map(([n, l]) => `<option value="${n}"${S.meta.defaultLead === n ? ' selected' : ''}>${l}</option>`).join('')}${LEADS.some(l => l[0] === S.meta.defaultLead) ? '' : `<option selected value="${S.meta.defaultLead}">${S.meta.defaultLead}日前</option>`}<option value="custom">日数を指定…</option></select></div>
   <p class="k" style="padding-top:16px">GTD v${VERSION}</p>`;
@@ -427,6 +436,7 @@ document.addEventListener('click', async e => {
     case 'deltask': delTask(c.id); break;
     case 'drec': startDetailRec(c.id); break;
     case 'export': exportData(false); break;
+    case 'bktest': checkBackup(true); break;
     case 'exportfull': exportData(true); break;
     case 'import': $('#importfile').click(); break;
   }
@@ -451,6 +461,7 @@ document.addEventListener('change', async e => {
   if (a === 'parea') { const p = S.projects.get(c.id); p.areaId = el.value || null; await saveProject(p);
     T().filter(t => t.projectId === p.id).forEach(t => { t.areaId = p.areaId; saveTask(t); }); render(); }
   if (a === 'bkplan') { S.meta.backupPlan = el.value; S.meta.backupSnooze = null; await saveMeta(); checkBackup(); }
+  if (a === 'flush') { S.meta.footerFlush = el.checked; await saveMeta(); applyLayout(); }
   if (a === 'bkaudio') { S.meta.backupAudio = el.checked; await saveMeta(); }
   if (a === 'deflead') { if (el.value === 'custom') { const n = askLead(S.meta.defaultLead); if (n !== undefined) S.meta.defaultLead = n; } else S.meta.defaultLead = +el.value; await saveMeta(); render(); }
 });
@@ -690,14 +701,18 @@ function backupDue() {
   if (S.meta.backupSnooze && S.meta.backupSnooze >= td) return null;
   return due;
 }
-function checkBackup() {
-  const due = backupDue(); const bar = $('#bkbar');
+function checkBackup(test) {
+  const due = test ? (lastDue(S.meta.backupPlan === 'none' ? 'monthEnd' : S.meta.backupPlan, today())) : backupDue(); const bar = $('#bkbar');
   if (!due) { bar.classList.remove('on'); return; }
   $('#bkt').textContent = `バックアップの時期です（${BK_PLANS[S.meta.backupPlan].replace('毎', '')} ${md(due)}）`;
   bar.classList.add('on');
 }
 $('#bksave').addEventListener('click', () => { $('#bkbar').classList.remove('on'); exportData(S.meta.backupAudio); });
 $('#bklater').addEventListener('click', async () => { S.meta.backupSnooze = today(); await saveMeta(); $('#bkbar').classList.remove('on'); toast('明日またお知らせします'); });
+
+/* ---------- layout ---------- */
+function hasHomeBar() { const p = document.createElement('div'); p.style.cssText = 'position:fixed;bottom:0;height:env(safe-area-inset-bottom,0px);visibility:hidden'; document.body.appendChild(p); const h = p.offsetHeight; p.remove(); return h > 0; }
+function applyLayout() { document.documentElement.classList.toggle('flush', !!S.meta.footerFlush); }
 
 /* ---------- boot ---------- */
 async function loadAll() {
@@ -712,6 +727,7 @@ setInterval(() => { if (!document.hidden && today() !== lastDay) render(); }, 60
   try { db = await openDB(); await loadAll(); }
   catch (e) { document.body.innerHTML = '<p style="padding:40px 16px">データを開けませんでした。プライベートブラウズでは使えません。</p>'; return; }
   if (!S.meta.since) { S.meta.since = today(); saveMeta(); }
+  rollover(today()); applyLayout();
   history.replaceState({ d: 0 }, '');
   render(); checkBackup();
   navigator.storage?.persist?.();
