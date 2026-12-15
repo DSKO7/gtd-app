@@ -1,7 +1,7 @@
 /* GTD — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.2.8';
+const VERSION = '0.2.9';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -788,7 +788,11 @@ function fitSheet() { // keep sheet above the iOS keyboard
   const vv = window.visualViewport; if (!vv) return;
   const kb = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
   $('#sheet').style.bottom = kb + 'px'; $('#sheet').style.paddingBottom = kb > 0 ? '12px' : '';
+  // while typing the title the keyboard's own ✓ key saves, so hide 保存 then (it comes back in メモ or with the keyboard closed)
+  $('#sheet').classList.toggle('kbtitle', kb > 100 && document.activeElement === $('#stitle'));
 }
+$('#sheet').addEventListener('focusin', () => setTimeout(fitSheet, 0));
+$('#sheet').addEventListener('focusout', () => setTimeout(fitSheet, 0));
 window.visualViewport?.addEventListener('resize', fitSheet);
 window.visualViewport?.addEventListener('scroll', fitSheet);
 

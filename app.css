@@ -166,6 +166,7 @@ main{overflow:hidden;position:relative}
 .stthint b{color:var(--ac);font-size:16px;margin-right:4px}
 .stthint span{display:block;margin-top:4px;font-size:12px;color:var(--i2)}
 .clip{font-size:13px;color:var(--i2);display:flex;align-items:center;gap:4px}
+.sheet.kbtitle .save{display:none}
 .save{margin-left:auto;min-height:44px;padding:0 20px;background:var(--ac);color:var(--on-ac);font-weight:700;font-size:16px}
 
 /* backup reminder */
