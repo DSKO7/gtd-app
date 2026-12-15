@@ -1,7 +1,7 @@
 /* GTD — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.2.3';
+const VERSION = '0.2.4';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -426,7 +426,7 @@ function vSettings(td) {
   <div class="fld"><span class="lb">準備期間の初期値（締切の何日前から印を付けるか）</span>
   <select class="sel" data-a="deflead">${LEADS.map(([n, l]) => `<option value="${n}"${S.meta.defaultLead === n ? ' selected' : ''}>${l}</option>`).join('')}${LEADS.some(l => l[0] === S.meta.defaultLead) ? '' : `<option selected value="${S.meta.defaultLead}">${S.meta.defaultLead}日前</option>`}<option value="custom">日数を指定…</option></select></div>
   ${hasHomeBar() ? `<div class="fld"><span class="lb">フッターの位置</span><label style="display:flex;align-items:center;gap:10px;min-height:44px"><input type="checkbox" data-a="flush"${S.meta.footerFlush ? ' checked' : ''} style="width:20px;height:20px;accent-color:var(--ac)">画面の下端に寄せる（ホームバーに重ねる）</label></div>` : ''}
-  <p class="k" style="padding-top:16px">GTD v${VERSION}</p>`;
+  <div class="dline" style="padding-top:16px"><span class="k">GTD v${VERSION}</span><button type="button" class="btn" data-a="update">最新版を確認</button></div>`;
   return { sub: 'ラベル・プロジェクト・バックアップ', title: '設定', body: b };
 }
 function vLabel(id) {
@@ -582,6 +582,7 @@ document.addEventListener('click', async e => {
     case 'exportfull': exportData(true); break;
     case 'bktest': checkBackup(true); break;
     case 'import': $('#importfile').click(); break;
+    case 'update': checkUpdate(); break;
   }
 });
 document.addEventListener('change', async e => {
@@ -893,6 +894,25 @@ $('#bklater').addEventListener('click', async () => { S.meta.backupSnooze = toda
 /* ---------- layout ---------- */
 function hasHomeBar() { const p = document.createElement('div'); p.style.cssText = 'position:fixed;bottom:0;height:env(safe-area-inset-bottom,0px);visibility:hidden'; document.body.appendChild(p); const h = p.offsetHeight; p.remove(); return h > 0; }
 function applyLayout() { document.documentElement.classList.toggle('flush', !!S.meta.footerFlush); }
+
+/* ---------- updates ---------- */
+async function checkUpdate() {
+  let latest;
+  try { const txt = await (await fetch('app.js?check=' + Date.now(), { cache: 'no-store' })).text(); latest = (txt.match(/const VERSION = '([^']+)'/) || [])[1]; }
+  catch { toast('ネットにつながっていないため確認できません'); return; }
+  if (!latest || latest === VERSION) { toast(`最新版です（v${VERSION}）`); return; }
+  toast(`v${latest} に更新しています…`);
+  try { const reg = await navigator.serviceWorker?.getRegistration(); await reg?.update(); } catch {}
+  try { for (const k of await caches.keys()) await caches.delete(k); } catch {}
+  setTimeout(() => location.reload(), 600);
+}
+// a new version took over in the background: reload once so the screen uses it
+if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+  let reloaded = false;
+  const busy = () => !$('#sheetwrap').hidden || document.activeElement?.matches('input,textarea');
+  const go = () => { if (!reloaded) { reloaded = true; location.reload(); } };
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!busy()) go(); else document.addEventListener('visibilitychange', () => document.hidden && go()); });
+}
 
 /* ---------- boot ---------- */
 async function loadAll() {
