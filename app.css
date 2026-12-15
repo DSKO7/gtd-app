@@ -127,6 +127,7 @@ main{overflow:hidden;position:relative}
 .rec.on{border-color:var(--ac);color:var(--ac)}
 .rec.on .dot{border-radius:0;animation:bl 1s steps(2) infinite}
 @keyframes bl{50%{opacity:.3}}
+.sbar{flex-wrap:wrap}
 .clip{font-size:13px;color:var(--i2);display:flex;align-items:center;gap:4px}
 .save{margin-left:auto;min-height:44px;padding:0 20px;background:var(--ac);color:var(--on-ac);font-weight:700;font-size:16px}
 

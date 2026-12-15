@@ -1,7 +1,7 @@
 /* GTD v0.1 — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.1.4';
+const VERSION = '0.1.5';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -55,6 +55,52 @@ function newTask(f = {}) {
   const t = { id: uid(), title: '', notes: '', when: null, deadline: null, leadDays: null, list: 'inbox', areaId: null, projectId: null, parentId: null,
     audioId: null, completedAt: null, createdAt: now(), updatedAt: now(), deletedAt: null, order: Date.now(), ...f };
   return t;
+}
+
+/* ---------- repeat ---------- */
+// rule: {type:'daily'|'weekdays'|'weekly'|'monthly'|'yearly', days:[0..6], dom:1..31|'last', md:'MM-DD'}
+const lastDom = d => new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+function repMatch(r, s) {
+  const d = parseD(s), w = d.getDay();
+  switch (r.type) {
+    case 'daily': return true;
+    case 'weekdays': return w >= 1 && w <= 5;
+    case 'weekly': return (r.days || []).includes(w);
+    case 'monthly': return r.dom === 'last' ? d.getDate() === lastDom(d) : d.getDate() === Math.min(r.dom, lastDom(d));
+    case 'yearly': return s.slice(5) === r.md || (r.md === '02-29' && s.slice(5) === '02-28' && lastDom(new Date(d.getFullYear(), 1, 1)) === 28);
+  }
+  return false;
+}
+function repNext(r, from, inclusive) { // first matching day after (or on) `from`
+  let s = inclusive ? from : addDays(from, 1);
+  for (let i = 0; i < 800; i++, s = addDays(s, 1)) if (repMatch(r, s)) return s;
+  return null;
+}
+function repLabel(r) {
+  if (!r) return '';
+  if (r.type === 'daily') return '毎日';
+  if (r.type === 'weekdays') return '平日';
+  if (r.type === 'weekly') return '毎週' + (r.days || []).slice().sort().map(i => WD[i]).join('');
+  if (r.type === 'monthly') return '毎月' + (r.dom === 'last' ? '末' : r.dom + '日');
+  if (r.type === 'yearly') return '毎年' + +r.md.slice(0, 2) + '/' + +r.md.slice(3);
+  return '';
+}
+// on completion: create the next occurrence (option A: only one live occurrence, missed days are not piled up)
+function spawnNext(t) {
+  const base = t.when && t.when > today() ? t.when : today();
+  const next = repNext(t.repeat, base); if (!next) return null;
+  const off = t.deadline && t.when ? diffDays(t.when, t.deadline) : null;
+  const n = newTask({ title: t.title, notes: t.notes, when: next, deadline: off !== null ? addDays(next, off) : null, leadDays: t.leadDays, list: t.list === 'inbox' ? 'anytime' : t.list,
+    areaId: t.areaId, projectId: t.projectId, repeat: t.repeat, repeatOf: t.repeatOf || t.id, order: Date.now() });
+  saveTask(n);
+  kids(t.id).forEach(k => saveTask(newTask({ title: k.title, notes: k.notes, parentId: n.id, projectId: n.projectId, areaId: n.areaId, list: 'anytime', order: k.order })));
+  t.spawnedId = n.id; saveTask(t);
+  return n;
+}
+function unspawn(t) { // undo: remove the occurrence created by completing t
+  const n = t.spawnedId && S.tasks.get(t.spawnedId);
+  if (live(n) && !n.completedAt) { const d = now(); [n, ...kids(n.id)].forEach(x => { x.deletedAt = d; saveTask(x); }); }
+  t.spawnedId = null;
 }
 
 /* ---------- derived ---------- */
@@ -158,6 +204,7 @@ function row(t, td, o = {}) {
   const sch = o.child && !t.completedAt && (inToday(t, td) || inUpcoming(t, td)); // child already scheduled elsewhere: show quietly
   if (sch) meta.push(`<span>${inToday(t, td) ? '今日' : '予定 ' + md(upKey(t, td))}</span>`);
   if (o.when && t.when && t.when > td) meta.push(`<span>${md(t.when)}に開始</span>`);
+  if (t.repeat) meta.push(`<span>↻ ${repLabel(t.repeat)}</span>`);
   if (t.notes) meta.push('<span>メモ</span>');
   if (t.audioId) meta.push('<span>● 録音</span>');
   const done = !!t.completedAt;
@@ -318,6 +365,15 @@ function deadlineField(x, td, kind) {
       ${ld != null && !LEADS.some(l => l[0] === ld) ? `<option value="${ld}" selected>${ld}日前</option>` : ''}
       <option value="custom">日数を指定…</option></select><span class="k">から</span></div>` : ''}</div>`;
 }
+function repeatField(t) {
+  const r = t.repeat, ty = r ? r.type : '';
+  const opts = [['', 'しない'], ['daily', '毎日'], ['weekdays', '平日（月〜金）'], ['weekly', '毎週（曜日を選ぶ）'], ['monthly', '毎月'], ['yearly', '毎年']];
+  let extra = '';
+  if (ty === 'weekly') extra = `<div class="chips" style="margin-top:10px">${WD.map((w, i) => `<button type="button" class="chip${r.days.includes(i) ? ' on' : ''}" data-a="repday" data-v="${i}" style="min-width:44px">${w}</button>`).join('')}</div>`;
+  if (ty === 'monthly') extra = `<div class="dline" style="margin-top:10px"><select class="sel" data-a="repdom">${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}"${r.dom === i + 1 ? ' selected' : ''}>${i + 1}日</option>`).join('')}<option value="last"${r.dom === 'last' ? ' selected' : ''}>月末</option></select></div>`;
+  return `<div class="fld"><span class="lb">繰り返し${r ? `　<span style="color:var(--ac)">↻ ${repLabel(r)}・完了すると次の回が予定に出ます</span>` : ''}</span>
+    <select class="sel" data-a="rep">${opts.map(([v, l]) => `<option value="${v}"${ty === v ? ' selected' : ''}>${l}</option>`).join('')}</select>${extra}</div>`;
+}
 function vTask(id, td) {
   const t = S.tasks.get(id); if (!live(t)) return null;
   const par = t.parentId ? S.tasks.get(t.parentId) : null;
@@ -333,6 +389,7 @@ function vTask(id, td) {
     ${sched !== 'inbox' && !t.parentId ? `<button type="button" class="chip" data-a="sched" data-v="inbox">Inboxに戻す</button>` : ''}
   </div><div class="dline" style="margin-top:10px"><span class="k">日付</span><input type="date" class="dinp" data-a="when" value="${t.when || ''}">${t.when ? `<button type="button" class="x" data-a="whenclr" aria-label="日付を消す">×</button>` : ''}</div></div>
   ${deadlineField(t, td, 't')}
+  ${t.parentId ? '' : repeatField(t)}
   ${par ? `<div class="fld"><span class="lb">親タスク</span><button type="button" class="lnk" style="padding:0" data-a="open" data-id="${par.id}">${esc(par.title)}</button></div>`
         : `<div class="fld"><span class="lb">プロジェクト・エリア</span><select class="sel" data-a="place">${placeOptions(t)}</select></div>`}
   <div class="fld"><span class="lb">録音</span><div class="audio" id="daudio">${t.audioId ? '<span class="k">読み込み中…</span>' : `<button type="button" class="rec" data-a="drec"><span class="dot"></span><span>録音</span></button>`}</div></div>
@@ -340,7 +397,7 @@ function vTask(id, td) {
   ${ks.map(k => row(k, td, { child: true })).join('')}
   <div class="subin"><input type="text" id="subadd" data-pid="${t.id}" placeholder="＋ 子タスクを追加" enterkeyhint="done"><button type="button" class="lnk" id="subbtn" data-a="subadd" hidden>追加</button></div>`}
   <p class="pathline">いまの場所：${where}${t.completedAt ? '' : ''}</p>
-  <div class="btns"><button type="button" class="btn${t.completedAt ? '' : ' pri'}" data-a="check" data-id="${t.id}">${t.completedAt ? '未完了に戻す' : '完了にする'}</button><button type="button" class="btn dan" data-a="deltask">削除</button></div>`;
+  <div class="btns"><button type="button" class="btn${t.completedAt ? '' : ' pri'}" data-a="check" data-id="${t.id}">${t.completedAt ? '未完了に戻す' : '完了にする'}</button>${t.repeat && !t.completedAt ? '<button type="button" class="btn" data-a="skiptask">この回をスキップ</button>' : ''}<button type="button" class="btn dan" data-a="deltask">${t.repeat ? '繰り返しごと削除' : '削除'}</button></div>`;
   return { sub: (t.parentId ? '子タスク · ' : '') + where, title: t.title || '（無題）', small: true, body: b, after: v => { v.querySelectorAll('textarea').forEach(autosize); loadAudio(t); } };
 }
 function autosize(el) { if (!el) return; el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; }
@@ -356,7 +413,7 @@ $('#toastu').addEventListener('click', () => { const f = undoFn; undoFn = null; 
 
 async function toggleDone(id, rowEl) {
   const t = S.tasks.get(id); if (!t) return;
-  if (t.completedAt) { t.completedAt = null; await saveTask(t); render(); return; }
+  if (t.completedAt) { t.completedAt = null; if (t.repeat) unspawn(t); await saveTask(t); render(); return; }
   const ok = openKids(t.id);
   let alsoKids = [];
   if (ok.length) {
@@ -365,10 +422,21 @@ async function toggleDone(id, rowEl) {
   }
   const ts = now();
   [t, ...alsoKids].forEach(x => { x.completedAt = ts; saveTask(x); });
+  const nx = t.repeat && !t.parentId ? spawnNext(t) : null;
   if (rowEl) { rowEl.querySelector('.cb')?.classList.add('on'); rowEl.querySelector('.tt')?.classList.add('dn'); rowEl.classList.add('gone'); }
   const inDetail = cur().v === 'task' && cur().id === id;
   if (inDetail) render(); else setTimeout(render, 900);
-  toast('完了にしました', () => { [t, ...alsoKids].forEach(x => { x.completedAt = null; saveTask(x); }); render(); });
+  toast(nx ? `完了にしました。次は ${mdw(nx.when)}` : '完了にしました', () => { [t, ...alsoKids].forEach(x => { x.completedAt = null; saveTask(x); }); if (nx) unspawn(t); saveTask(t); render(); });
+}
+function fixRepeatWhen(t) { // keep the occurrence date on a day that matches the rule
+  const td = today(); const from = t.when && t.when >= td ? t.when : td;
+  if (!(t.when && t.when >= td && repMatch(t.repeat, t.when)) || !t.when) t.when = repNext(t.repeat, from, true);
+  if (t.list === 'inbox' || t.list === 'someday') t.list = 'anytime';
+}
+function skipTask(id) {
+  const t = S.tasks.get(id); const n = spawnNext(t); const d = now(); const all = [t, ...kids(id)];
+  all.forEach(x => { x.deletedAt = d; saveTask(x); }); back();
+  toast(`この回をスキップしました。次は ${mdw(n.when)}`, () => { all.forEach(x => { x.deletedAt = null; saveTask(x); }); unspawn(t); saveTask(t); render(); });
 }
 function delTask(id) {
   const t = S.tasks.get(id); const ts = now(); const all = [t, ...kids(id)];
@@ -434,6 +502,10 @@ document.addEventListener('click', async e => {
     case 'whenclr': { const t = S.tasks.get(c.id); t.when = null; await saveTask(t); render(); break; }
     case 'tdeadlineclr': { const t = S.tasks.get(c.id); t.deadline = null; await saveTask(t); render(); break; }
     case 'deltask': delTask(c.id); break;
+    case 'skiptask': skipTask(c.id); break;
+    case 'repday': { const t = S.tasks.get(c.id); const v = +el.dataset.v; const ds = t.repeat.days;
+      if (ds.includes(v)) { if (ds.length > 1) ds.splice(ds.indexOf(v), 1); } else ds.push(v);
+      fixRepeatWhen(t); await saveTask(t); render(); break; }
     case 'drec': startDetailRec(c.id); break;
     case 'export': exportData(false); break;
     case 'bktest': checkBackup(true); break;
@@ -461,6 +533,14 @@ document.addEventListener('change', async e => {
   if (a === 'parea') { const p = S.projects.get(c.id); p.areaId = el.value || null; await saveProject(p);
     T().filter(t => t.projectId === p.id).forEach(t => { t.areaId = p.areaId; saveTask(t); }); render(); }
   if (a === 'bkplan') { S.meta.backupPlan = el.value; S.meta.backupSnooze = null; await saveMeta(); checkBackup(); }
+  if (a === 'rep' || a === 'repdom') {
+    const t = S.tasks.get(c.id); const base = t.when || today(); const d = parseD(base);
+    if (a === 'repdom') t.repeat.dom = el.value === 'last' ? 'last' : +el.value;
+    else if (!el.value) t.repeat = null;
+    else t.repeat = { type: el.value, days: [d.getDay()], dom: d.getDate(), md: base.slice(5) };
+    if (t.repeat) fixRepeatWhen(t);
+    await saveTask(t); render(); if (t.repeat) toast(`次の回：${mdw(t.when)}`);
+  }
   if (a === 'flush') { S.meta.footerFlush = el.checked; await saveMeta(); applyLayout(); }
   if (a === 'bkaudio') { S.meta.backupAudio = el.checked; await saveMeta(); }
   if (a === 'deflead') { if (el.value === 'custom') { const n = askLead(S.meta.defaultLead); if (n !== undefined) S.meta.defaultLead = n; } else S.meta.defaultLead = +el.value; await saveMeta(); render(); }
@@ -536,6 +616,7 @@ function openSheet(ctx = {}, label = 'Inbox に追加', mode = 'text') {
 }
 function resetRecUI() { $('#srec').classList.remove('on'); $('#srect').textContent = '録音'; }
 function closeSheet() {
+  if (typeof stt !== "undefined" && stt) stt.abort();
   if (sheetRec?.on) { afterRec = finishClose; sheetRec.stop(); $('#sheetwrap').hidden = true; return; }
   finishClose();
 }
@@ -579,6 +660,21 @@ $('#sheet').addEventListener('submit', e => {
 $('#stitle').addEventListener('keydown', e => { if (e.key === 'Enter' && !ime(e)) { e.preventDefault(); $('#sheet').requestSubmit(); } });
 $('#snotes').addEventListener('input', e => autosize(e.target));
 $('#srec').addEventListener('click', sheetToggleRec);
+/* ---------- 話して入力 (prototype): Web Speech API, free, uses Apple's recognizer ---------- */
+let stt = null;
+function sttToggle() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition, b = $('#sstt');
+  if (stt) { stt.stop(); return; }
+  if (!SR) { toast('この端末では「話して入力」を使えません'); return; }
+  if (sheetRec?.on) { toast('録音中は使えません'); return; }
+  const el = $('#stitle'), before = el.value ? el.value + ' ' : '';
+  stt = new SR(); stt.lang = 'ja-JP'; stt.interimResults = true; stt.continuous = false;
+  stt.onresult = e => { let txt = ''; for (const r of e.results) txt += r[0].transcript; el.value = before + txt; };
+  stt.onerror = e => { const m = { 'not-allowed': 'マイクか音声認識が許可されていません（設定 → このアプリ／Safari）', 'service-not-allowed': '音声認識を使えません。設定 → 一般 → キーボード →「音声入力」をオンにしてください', 'no-speech': '声が聞き取れませんでした', 'network': '音声認識にはネット接続が必要です' }[e.error] || '音声認識エラー：' + e.error; toast(m); };
+  stt.onend = () => { stt = null; b.classList.remove('on'); b.firstElementChild.textContent = '話して入力'; };
+  try { stt.start(); b.classList.add('on'); b.firstElementChild.textContent = '聞いています…'; } catch (e) { stt = null; toast('開始できませんでした：' + e.message); }
+}
+$('#sstt').addEventListener('click', sttToggle);
 $('#sclose').addEventListener('click', closeSheet);
 $('#sheetbg').addEventListener('click', closeSheet);
 { // swipe down to close
