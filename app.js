@@ -1,7 +1,7 @@
 /* GTD — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.2.6';
+const VERSION = '0.2.7';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -429,12 +429,20 @@ function vSettings(td) {
   <div class="dline" style="padding-top:16px"><span class="k">GTD v${VERSION}</span><button type="button" class="btn" data-a="update">最新版を確認</button></div>`;
   return { sub: 'ラベル・プロジェクト・バックアップ', title: '設定', body: b };
 }
+// our own grid (the iOS colour popup can't be dragged in home-screen apps and its tabs can't be changed)
+const GRID_HUES = [195, 212, 232, 262, 290, 330, 0, 18, 32, 46, 62, 110];
+function colorGrid(sel) {
+  const rows = [Array.from({ length: 12 }, (_, i) => hslToHex(0, 0, .15 + i * .07))];
+  for (const l of [.25, .35, .45, .55, .65, .75, .85]) rows.push(GRID_HUES.map(h => hslToHex(h, .8, l)));
+  return `<div class="cgrid" role="grid" aria-label="色のグリッド">${rows.flat().map(c => `<button type="button" data-a="lcolor" data-v="${c}" style="background:${c}"${c === (sel || '').toLowerCase() ? ' class="on"' : ''} aria-label="${c}"></button>`).join('')}</div>`;
+}
 function vLabel(id) {
   const l = S.labels.get(id); if (!live(l)) return null;
   const warn = nearRose(l.color);
   const b = `<div class="fld"><span class="lb">名前</span><input class="dnotes" data-lf="title" value="${esc(l.title)}" style="min-height:44px"></div>
   <div class="fld"><span class="lb">色</span><div class="chips">${PRESETS.map(c => `<button type="button" class="sw${c.toLowerCase() === (l.color || '').toLowerCase() ? ' on' : ''}" data-a="lcolor" data-v="${c}" style="background:${c}" aria-label="${c}"></button>`).join('')}
-<label class="sw cp" aria-label="パレットから選ぶ"><input type="color" data-a="lcolorpick" value="${l.color || '#7aa7f0'}">＋</label></div>
+<button type="button" class="sw cp" data-a="gridtoggle" aria-label="グリッドから選ぶ" aria-expanded="${S.meta.gridOpen ? 'true' : 'false'}">＋</button></div>
+    ${S.meta.gridOpen ? colorGrid(l.color) : ''}
     <p class="k" style="margin:14px 0 4px">自由に選ぶ（つまみを左右に動かす）</p>
     ${(() => { const [h, sa] = hexToHsl(l.color || '#7aa7f0'); return `
     <label class="rng"><span class="k">色</span><input type="range" min="0" max="359" step="1" value="${Math.round(h)}" data-a="lhue" class="hue"></label>
@@ -536,6 +544,7 @@ document.addEventListener('click', async e => {
     case 'newproj': { const p = createProject(); if (p) go('project', p.id); break; }
     case 'newlabel': { const l = createLabel(); if (l) go('label', l.id); break; }
     case 'editlabel': go('label', id); break;
+    case 'gridtoggle': S.meta.gridOpen = !S.meta.gridOpen; saveMeta(); render(); break;
     case 'lcolor': { const l = S.labels.get(c.id); l.color = el.dataset.v; await saveLabel(l); render(); break; }
     case 'lup': case 'ldown': {
       const ls = [...S.labels.values()].filter(live).sort(byOrder); const i = ls.findIndex(x => x.id === c.id); const j = a === 'lup' ? i - 1 : i + 1;
