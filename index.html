@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0d0d">
+<meta name="color-scheme" content="dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="GTD">
+<meta name="format-detection" content="telephone=no">
+<title>GTD</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header id="hdr" class="hdr"></header>
+  <main id="main"><div id="view" class="view"></div></main>
+  <nav id="tabs" class="tabs" aria-label="画面">
+    <button type="button" data-tab="inbox">Inbox<span class="tn" id="tn-inbox"></span></button>
+    <button type="button" data-tab="today">今日</button>
+    <button type="button" data-tab="upcoming">予定</button>
+    <button type="button" data-tab="projects">プロジェクト</button>
+  </nav>
+</div>
+
+<div id="fabwrap" hidden>
+  <div class="scrim" id="scrim"></div>
+  <div class="fo t" data-o="text" aria-label="テキストで入力"><i>Aa</i></div>
+  <div class="fo v" data-o="voice" aria-label="音声で入力"><i><svg viewBox="0 0 24 24"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V22h2v-3.1A7 7 0 0 0 19 12Z"/></svg></i></div>
+  <button type="button" class="fab" id="fab" aria-label="タスクを追加（長押しで入力方法を選択）">+</button>
+</div>
+
+<div id="sheetwrap" class="sheetwrap" hidden>
+  <div class="sheetbg" id="sheetbg"></div>
+  <form id="sheet" class="sheet" autocomplete="off">
+    <div class="grip" id="grip"><span></span></div>
+    <div class="shead"><span id="sdest" class="k">Inbox に追加</span><button type="button" class="lnk" id="sclose">閉じる</button></div>
+    <input id="stitle" class="stitle" type="text" placeholder="新しいタスク" enterkeyhint="done" autocomplete="off">
+    <textarea id="snotes" class="snotes" rows="2" placeholder="メモ"></textarea>
+    <div class="sbar">
+      <button type="button" class="rec" id="srec" aria-label="録音"><span class="dot"></span><span id="srect">録音</span></button>
+      <span id="sclip" class="clip" hidden></span>
+      <button type="submit" class="save" id="ssave">保存</button>
+    </div>
+  </form>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"><span id="toastt"></span><button type="button" id="toastu" class="lnk">元に戻す</button></div>
+<input type="file" id="importfile" accept="application/json,.json" hidden>
+<script src="app.js"></script>
+</body>
+</html>

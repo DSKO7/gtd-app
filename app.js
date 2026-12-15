@@ -1,0 +1,664 @@
+/* GTD v0.1 — local-only PWA (IndexedDB). No build step. */
+'use strict';
+(() => {
+const VERSION = '0.1.0';
+
+/* ---------- small helpers ---------- */
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now().toString(36) + Math.random().toString(36).slice(2));
+const now = () => new Date().toISOString();
+const pad = n => String(n).padStart(2, '0');
+const dstr = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const today = () => dstr(new Date());
+const parseD = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const addDays = (s, n) => { const d = parseD(s); d.setDate(d.getDate() + n); return dstr(d); };
+const diffDays = (a, b) => Math.round((Date.UTC(...ymd(b)) - Date.UTC(...ymd(a))) / 864e5); // b - a
+const ymd = s => { const [y, m, d] = s.split('-').map(Number); return [y, m - 1, d]; };
+const WD = ['日', '月', '火', '水', '木', '金', '土'];
+const md = s => { const d = parseD(s); return `${d.getMonth() + 1}/${d.getDate()}`; };
+const mdw = s => { const d = parseD(s); return `${d.getMonth() + 1}/${d.getDate()} ${WD[d.getDay()]}`; };
+const LEADS = [[3, '3日前'], [7, '1週間前'], [14, '2週間前'], [30, '1ヶ月前']];
+const leadLabel = n => (LEADS.find(l => l[0] === n) || [0, `${n}日前`])[1];
+
+/* ---------- IndexedDB ---------- */
+const DB_NAME = 'gtd', DB_VER = 1, STORES = ['tasks', 'projects', 'areas', 'audio', 'meta'];
+let db;
+function openDB() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open(DB_NAME, DB_VER);
+    r.onupgradeneeded = () => { const d = r.result; STORES.forEach(s => { if (!d.objectStoreNames.contains(s)) d.createObjectStore(s, { keyPath: 'id' }); }); };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+const tx = (store, mode, fn) => new Promise((res, rej) => {
+  const t = db.transaction(store, mode); const s = t.objectStore(store); let out;
+  const r = fn(s); if (r) r.onsuccess = () => { out = r.result; };
+  t.oncomplete = () => res(out); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+});
+const getAll = s => tx(s, 'readonly', st => st.getAll());
+const put = (s, v) => tx(s, 'readwrite', st => st.put(v)).catch(e => { console.error(e); toast('保存に失敗しました'); });
+const getOne = (s, id) => tx(s, 'readonly', st => st.get(id));
+
+/* ---------- state ---------- */
+const S = { tasks: new Map(), projects: new Map(), areas: new Map(), meta: { id: 'settings', defaultLead: 3, lastExport: null, collapsed: {} } };
+const live = x => x && !x.deletedAt;
+const T = () => [...S.tasks.values()].filter(live);
+function saveTask(t) { t.updatedAt = now(); S.tasks.set(t.id, t); return put('tasks', t); }
+function saveProject(p) { p.updatedAt = now(); S.projects.set(p.id, p); return put('projects', p); }
+function saveArea(a) { a.updatedAt = now(); S.areas.set(a.id, a); return put('areas', a); }
+function saveMeta() { return put('meta', S.meta); }
+
+function newTask(f = {}) {
+  const t = { id: uid(), title: '', notes: '', when: null, deadline: null, leadDays: null, list: 'inbox', areaId: null, projectId: null, parentId: null,
+    audioId: null, completedAt: null, createdAt: now(), updatedAt: now(), deletedAt: null, order: Date.now(), ...f };
+  return t;
+}
+
+/* ---------- derived ---------- */
+const kids = id => T().filter(t => t.parentId === id);
+const openKids = id => kids(id).filter(t => !t.completedAt);
+const lead = t => t.leadDays ?? S.meta.defaultLead ?? 3;
+const projOf = t => t.projectId ? S.projects.get(t.projectId) : null;
+const isInbox = t => !t.parentId && t.list === 'inbox' && !t.when && !t.projectId && !t.areaId;
+function inToday(t, td) { return t.list !== 'someday' && ((t.when && t.when <= td) || (t.deadline && t.deadline <= td)); }
+function inUpcoming(t, td) { return !inToday(t, td) && t.list !== 'someday' && ((t.when && t.when > td) || (t.deadline && t.deadline > td)); }
+function upKey(t, td) { return (t.when && t.when > td) ? t.when : t.deadline; }
+function isAnytime(t, td) { return !t.parentId && !isInbox(t) && t.list !== 'someday' && (!t.when || t.when <= td); }
+const active = t => !t.completedAt;
+
+function badge(dl, ld, td) {
+  if (!dl) return '';
+  const n = diffDays(td, dl);
+  if (n < 0) return `<span class="mk od">${-n}日超過</span>`;
+  if (n === 0) return `<span class="mk ds">今日まで</span>`;
+  if (n <= ld) return n <= 3 ? `<span class="mk ds">あと${n}日</span>` : `<span class="mk dg">あと${n}日</span>`;
+  return `<span class="mk dl">${md(dl)}</span>`;
+}
+
+/* ---------- navigation ---------- */
+const TABS = ['inbox', 'today', 'upcoming', 'projects'];
+const nav = { tab: 'inbox', stack: [] }; // stack items: {v:'task'|'project'|'area'|'list', id}
+const cur = () => nav.stack[nav.stack.length - 1] || { v: nav.tab };
+function go(v, id) { nav.stack.push({ v, id }); history.pushState({ d: nav.stack.length }, ''); render('r'); }
+function back() { if (nav.stack.length) { history.back(); } }
+window.addEventListener('popstate', () => { if (nav.stack.length) { nav.stack.pop(); render('l'); } });
+function setTab(tab, dir) {
+  if (tab === nav.tab && !nav.stack.length) { $('#view').scrollTop = 0; return; }
+  const d = dir || (TABS.indexOf(tab) > TABS.indexOf(nav.tab) ? 'r' : 'l');
+  const n = nav.stack.length; nav.stack = []; nav.tab = tab;
+  if (n) history.go(-n);
+  render(d);
+}
+
+/* ---------- rendering ---------- */
+let lastDay = today();
+function render(anim) {
+  const td = today(); lastDay = td;
+  const c = cur(); let h;
+  switch (c.v) {
+    case 'inbox': h = vInbox(td); break;
+    case 'today': h = vToday(td); break;
+    case 'upcoming': h = vUpcoming(td); break;
+    case 'projects': h = vProjects(td); break;
+    case 'task': h = vTask(c.id, td); break;
+    case 'project': h = vProject(c.id, td); break;
+    case 'area': h = vArea(c.id, td); break;
+    case 'list': h = vList(c.id, td); break;
+  }
+  if (!h) { nav.stack.pop(); return render(anim); }
+  $('#hdr').innerHTML = hdr(h.sub, h.title, h.count, nav.stack.length ? backLabel() : null, h.small);
+  const old = $('#view'); const v = document.createElement('div'); v.className = 'view'; v.id = 'view';
+  if (anim) v.classList.add(anim === 'l' ? 'in-l' : 'in-r');
+  v.innerHTML = h.body; old.replaceWith(v);
+  if (!anim && old.scrollTop) v.scrollTop = old.scrollTop;
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === nav.tab));
+  const ib = T().filter(t => active(t) && isInbox(t)).length; $('#tn-inbox').textContent = ib ? ib : '';
+  $('#fabwrap').hidden = !(c.v === 'inbox');
+  h.after && h.after(v);
+}
+function backLabel() {
+  const prev = nav.stack[nav.stack.length - 2];
+  if (!prev) return { inbox: 'Inbox', today: '今日', upcoming: '予定', projects: 'プロジェクト' }[nav.tab];
+  if (prev.v === 'project') return S.projects.get(prev.id)?.title || 'プロジェクト';
+  if (prev.v === 'area') return S.areas.get(prev.id)?.title || 'エリア';
+  if (prev.v === 'list') return LISTS[prev.id];
+  if (prev.v === 'task') return S.tasks.get(prev.id)?.title || 'タスク';
+  return '戻る';
+}
+function hdr(sub, title, count, backTo, small) {
+  return `<div class="sub">${backTo ? `<button type="button" class="back" data-a="back">‹ ${esc(backTo)}</button>` : `<span>${esc(sub)}</span>`}${backTo && sub ? `<span>${esc(sub)}</span>` : ''}</div>
+  <div class="tr"><span class="h1${small ? ' sm' : ''}">${esc(title)}</span>${count !== undefined && count !== null ? `<span class="cnt">${count}</span>` : ''}</div>`;
+}
+
+/* task row */
+function row(t, td, o = {}) {
+  const p = projOf(t), par = t.parentId ? S.tasks.get(t.parentId) : null;
+  const ks = t.parentId ? [] : kids(t.id); const kd = ks.filter(k => k.completedAt).length;
+  const meta = [];
+  if (o.ctx && par) meta.push(`<span>↳ ${esc(par.title)}</span>`);
+  if (o.ctx && p && !par) meta.push(`<span>${esc(p.title)}</span>`);
+  if (o.ctx && !p && t.areaId && !par) meta.push(`<span>${esc(S.areas.get(t.areaId)?.title || '')}</span>`);
+  if (ks.length) meta.push(`<span class="tg" data-a="fold" data-id="${t.id}">子タスク ${kd}/${ks.length} ${o.nest ? (S.meta.collapsed[t.id] ? '▸' : '▾') : ''}</span>`);
+  if (o.when && t.when && t.when > td) meta.push(`<span>${md(t.when)}に開始</span>`);
+  if (t.notes) meta.push('<span>メモ</span>');
+  if (t.audioId) meta.push('<span>● 録音</span>');
+  const done = !!t.completedAt;
+  return `<div class="row${o.child ? ' ch' : ''}" data-id="${t.id}">
+    <button type="button" class="cb${done ? ' on' : ''}" data-a="check" data-id="${t.id}" aria-label="${done ? '未完了に戻す' : '完了'}"><i></i></button>
+    <div class="rb" data-a="open" data-id="${t.id}"><div class="tt${done ? ' dn' : ''}">${esc(t.title) || '<span class="k">（無題）</span>'}</div>${meta.length ? `<div class="mt">${meta.join('')}</div>` : ''}</div>
+    <span>${done ? '' : badge(t.deadline, lead(t), td)}</span></div>`;
+}
+function nested(list, td, o = {}) {
+  return list.map(t => {
+    let h = row(t, td, { ...o, nest: true });
+    if (!S.meta.collapsed[t.id]) h += openKids(t.id).sort(byOrder).map(k => row(k, td, { child: true })).join('');
+    return h;
+  }).join('');
+}
+const byOrder = (a, b) => (a.order ?? 0) - (b.order ?? 0);
+const byNewest = (a, b) => b.createdAt.localeCompare(a.createdAt);
+const empty = m => `<p class="empty">${m}</p>`;
+
+function vInbox(td) {
+  const l = T().filter(t => active(t) && isInbox(t)).sort(byNewest);
+  return { sub: '未整理', title: 'Inbox', count: l.length, body: l.length ? nested(l, td) : empty('Inbox は空です。<br>右下の＋で、思いついたことを入れましょう。') };
+}
+function vToday(td) {
+  const d = new Date();
+  const l = T().filter(t => active(t) && inToday(t, td));
+  const od = l.filter(t => t.deadline && t.deadline < td).sort((a, b) => a.deadline.localeCompare(b.deadline));
+  const dt = l.filter(t => t.deadline === td);
+  const rest = l.filter(t => !od.includes(t) && !dt.includes(t)).sort(byOrder);
+  let b = '';
+  if (od.length) b += `<div class="sec r"><span>期限切れ</span><span>${od.length}</span></div>` + od.map(t => row(t, td, { ctx: 1 })).join('');
+  if (dt.length || rest.length) b += `<div class="sec"><span>今日やる</span><span>${dt.length + rest.length}</span></div>` + [...dt, ...rest].map(t => row(t, td, { ctx: 1 })).join('');
+  return { sub: `${d.getMonth() + 1}月${d.getDate()}日 ${WD[d.getDay()]}曜日`, title: '今日', count: l.length, body: b || empty('今日やることはありません。') };
+}
+function vUpcoming(td) {
+  const l = T().filter(t => active(t) && inUpcoming(t, td)).map(t => [upKey(t, td), t]).sort((a, b) => a[0].localeCompare(b[0]) || byOrder(a[1], b[1]));
+  const lim = addDays(td, 7); let b = '', last = '';
+  for (const [k, t] of l) {
+    let g, lab;
+    if (k <= lim) { g = k; lab = (k === addDays(td, 1) ? '明日 ' : '') + mdw(k); }
+    else { const d = parseD(k); g = k.slice(0, 7); lab = `${d.getFullYear()}年${d.getMonth() + 1}月`; }
+    if (g !== last) { b += `<div class="sec"><span>${lab}</span><span></span></div>`; last = g; }
+    b += row(t, td, { ctx: 1 });
+  }
+  return { sub: 'これからの予定と締切', title: '予定', count: l.length, body: b || empty('先の予定はありません。<br>タスクの「いつやる」や締切に日付を入れるとここに並びます。') };
+}
+const LISTS = { anytime: 'いつでも', someday: 'いつか', logbook: 'ログブック' };
+function pStats(p) { const ts = T().filter(t => t.projectId === p.id && !t.parentId); return [ts.filter(t => t.completedAt).length, ts.length]; }
+function projRow(p, td) {
+  const [d, n] = pStats(p);
+  return `<button type="button" class="nrow pj" data-a="proj" data-id="${p.id}"><span class="nm">${esc(p.title)}</span><span class="nv">${badge(p.deadline, p.leadDays ?? S.meta.defaultLead, td)}<span>${n ? Math.round(d / n * 100) + '%' : '—'}</span></span></button>`;
+}
+function vProjects(td) {
+  const all = T(); const cnt = f => all.filter(f).length;
+  const ps = [...S.projects.values()].filter(p => live(p) && !p.completedAt);
+  const as = [...S.areas.values()].filter(live).sort(byOrder);
+  let b = `<div class="sec"><span>リスト</span><span></span></div>
+  <button type="button" class="nrow" data-a="list" data-id="anytime"><span class="nm">いつでも</span><span class="nv">${cnt(t => active(t) && isAnytime(t, td))}</span></button>
+  <button type="button" class="nrow" data-a="list" data-id="someday"><span class="nm">いつか</span><span class="nv">${cnt(t => active(t) && !t.parentId && t.list === 'someday')}</span></button>
+  <button type="button" class="nrow" data-a="list" data-id="logbook"><span class="nm">ログブック</span><span class="nv">${cnt(t => t.completedAt)}</span></button>`;
+  const loose = ps.filter(p => !p.areaId || !live(S.areas.get(p.areaId))).sort(byOrder);
+  b += `<div class="sec"><span>プロジェクト</span><span>${ps.length}</span></div>` + (loose.length ? loose.map(p => projRow(p, td)).join('') : '');
+  for (const a of as) {
+    b += `<button type="button" class="nrow ar" data-a="area" data-id="${a.id}" style="margin-top:12px"><span class="nm">${esc(a.title)}</span><span class="nv">エリア</span></button>`;
+    b += ps.filter(p => p.areaId === a.id).sort(byOrder).map(p => projRow(p, td)).join('');
+  }
+  b += `<div class="btns"><button type="button" class="btn" data-a="newproj">＋ プロジェクト</button><button type="button" class="btn" data-a="newarea">＋ エリア</button></div>`;
+  const le = S.meta.lastExport ? new Date(S.meta.lastExport) : null;
+  b += `<div class="sec"><span>バックアップ</span><span></span></div>
+  <p class="k" style="margin:12px 0 0">最後の書き出し：${le ? `${le.getFullYear()}/${le.getMonth() + 1}/${le.getDate()}` : 'まだありません'}。データはこの iPhone の中だけにあります。週に一度は書き出して「ファイル」に保存してください。</p>
+  <div class="btns"><button type="button" class="btn" data-a="export">書き出し</button><button type="button" class="btn" data-a="exportfull">録音も含めて書き出し</button><button type="button" class="btn" data-a="import">読み込み</button></div>
+  <div class="sec"><span>設定</span><span></span></div>
+  <div class="fld"><span class="lb">準備期間の初期値（締切の何日前から印を付けるか）</span>
+  <select class="sel" data-a="deflead">${LEADS.map(([n, l]) => `<option value="${n}"${S.meta.defaultLead === n ? ' selected' : ''}>${l}</option>`).join('')}${LEADS.some(l => l[0] === S.meta.defaultLead) ? '' : `<option selected value="${S.meta.defaultLead}">${S.meta.defaultLead}日前</option>`}<option value="custom">日数を指定…</option></select></div>
+  <p class="k" style="padding-top:16px">GTD v${VERSION}</p>`;
+  return { sub: 'リストとプロジェクト', title: 'プロジェクト', count: ps.length, body: b };
+}
+function vList(id, td) {
+  let l, b;
+  if (id === 'anytime') {
+    l = T().filter(t => active(t) && isAnytime(t, td));
+    const groups = new Map();
+    for (const t of l) { const k = t.projectId ? 'p' + t.projectId : t.areaId ? 'a' + t.areaId : ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(t); }
+    b = [...groups.entries()].sort((x, y) => x[0].localeCompare(y[0])).map(([k, ts]) => {
+      const name = k === '' ? 'どこにも属さない' : k[0] === 'p' ? S.projects.get(k.slice(1))?.title : S.areas.get(k.slice(1))?.title;
+      return `<div class="sec"><span>${esc(name)}</span><span>${ts.length}</span></div>` + nested(ts.sort(byOrder), td);
+    }).join('');
+  } else if (id === 'someday') {
+    l = T().filter(t => active(t) && !t.parentId && t.list === 'someday').sort(byNewest);
+    b = nested(l, td, { ctx: 1 });
+  } else {
+    l = T().filter(t => t.completedAt);
+    const pj = [...S.projects.values()].filter(p => live(p) && p.completedAt).map(p => ({ ...p, _p: 1 }));
+    const all = [...l, ...pj].sort((a, b) => b.completedAt.localeCompare(a.completedAt));
+    let last = ''; b = '';
+    for (const t of all) {
+      const k = dstr(new Date(t.completedAt));
+      if (k !== last) { b += `<div class="sec"><span>${k === td ? '今日' : mdw(k)}</span><span></span></div>`; last = k; }
+      b += t._p ? `<div class="row"><button type="button" class="cb on" data-a="reopenproj" data-id="${t.id}" aria-label="プロジェクトを再開"><i></i></button><div><div class="tt dn">${esc(t.title)}</div><div class="mt"><span>プロジェクト</span></div></div><span></span></div>` : row(t, td, { ctx: 1 });
+    }
+  }
+  return { sub: id === 'logbook' ? '完了したもの' : id === 'someday' ? 'いつかやるかもしれないこと' : '日付を決めずに進めるもの', title: LISTS[id], count: l.length, body: b || empty('まだありません。') };
+}
+function vProject(id, td) {
+  const p = S.projects.get(id); if (!live(p)) return null;
+  const ts = T().filter(t => active(t) && t.projectId === id && !t.parentId).sort(byOrder);
+  const done = T().filter(t => t.completedAt && t.projectId === id && !t.parentId).length;
+  const b = `<textarea class="dnotes" data-pf="notes" rows="2" placeholder="メモ" style="padding:12px 0;border-bottom:1px solid var(--ln)">${esc(p.notes)}</textarea>
+  ${nested(ts, td, { when: 1 })}
+  <button type="button" class="addrow" data-a="addto" data-id="${id}">＋ タスクを追加</button>
+  ${done ? `<p class="k" style="padding-top:12px">完了 ${done}件はログブックにあります</p>` : ''}
+  <div class="sec"><span>プロジェクトの設定</span><span></span></div>
+  ${deadlineField(p, td, 'p')}
+  <div class="fld"><span class="lb">エリア</span><select class="sel" data-a="parea">${areaOptions(p.areaId)}</select></div>
+  <div class="btns"><button type="button" class="btn" data-a="renproj">名前を変更</button><button type="button" class="btn pri" data-a="doneproj">プロジェクトを完了</button><button type="button" class="btn dan" data-a="delproj">削除</button></div>`;
+  return { sub: p.areaId && live(S.areas.get(p.areaId)) ? S.areas.get(p.areaId).title : 'プロジェクト', title: p.title, count: ts.length, body: b, small: p.title.length > 8,
+    after: v => autosize(v.querySelector('[data-pf]')) };
+}
+function vArea(id, td) {
+  const a = S.areas.get(id); if (!live(a)) return null;
+  const ps = [...S.projects.values()].filter(p => live(p) && !p.completedAt && p.areaId === id).sort(byOrder);
+  const ts = T().filter(t => active(t) && t.areaId === id && !t.projectId && !t.parentId && t.list !== 'someday').sort(byOrder);
+  const b = `<div class="sec"><span>プロジェクト</span><span>${ps.length}</span></div>${ps.map(p => projRow(p, td)).join('')}
+  <div class="sec"><span>タスク</span><span>${ts.length}</span></div>${nested(ts, td, { when: 1 })}
+  <button type="button" class="addrow" data-a="addtoarea" data-id="${id}">＋ タスクを追加</button>
+  <div class="btns"><button type="button" class="btn" data-a="newproj" data-area="${id}">＋ プロジェクト</button><button type="button" class="btn" data-a="moveup">上へ</button><button type="button" class="btn" data-a="movedown">下へ</button><button type="button" class="btn" data-a="renarea">名前を変更</button><button type="button" class="btn dan" data-a="delarea">削除</button></div>`;
+  return { sub: 'エリア', title: a.title, count: ts.length + ps.length, body: b, small: a.title.length > 8 };
+}
+function areaOptions(sel) {
+  return `<option value="">なし</option>` + [...S.areas.values()].filter(live).sort(byOrder).map(a => `<option value="${a.id}"${a.id === sel ? ' selected' : ''}>${esc(a.title)}</option>`).join('');
+}
+function placeOptions(t) {
+  const ps = [...S.projects.values()].filter(p => live(p) && !p.completedAt);
+  const as = [...S.areas.values()].filter(live).sort(byOrder);
+  let o = `<option value="">なし</option>`;
+  const opt = (v, l) => `<option value="${v}"${(t.projectId ? 'p:' + t.projectId : t.areaId ? 'a:' + t.areaId : '') === v ? ' selected' : ''}>${esc(l)}</option>`;
+  ps.filter(p => !p.areaId || !live(S.areas.get(p.areaId))).forEach(p => o += opt('p:' + p.id, p.title));
+  for (const a of as) {
+    o += `<optgroup label="${esc(a.title)}">` + opt('a:' + a.id, a.title + '（エリア）');
+    ps.filter(p => p.areaId === a.id).forEach(p => o += opt('p:' + p.id, p.title));
+    o += '</optgroup>';
+  }
+  return o;
+}
+function deadlineField(x, td, kind) {
+  const ld = x.leadDays;
+  return `<div class="fld"><span class="lb">締切</span><div class="dline">
+    <input type="date" class="dinp" data-a="${kind}deadline" value="${x.deadline || ''}">${x.deadline ? `<button type="button" class="x" data-a="${kind}deadlineclr" aria-label="締切を消す">×</button>${badge(x.deadline, ld ?? S.meta.defaultLead, td)}` : ''}</div>
+    ${x.deadline ? `<div class="dline" style="margin-top:10px"><span class="k">印を付けるのは</span><select class="sel" data-a="${kind}lead">
+      <option value=""${ld == null ? ' selected' : ''}>初期値（${leadLabel(S.meta.defaultLead)}）</option>
+      ${LEADS.map(([n, l]) => `<option value="${n}"${ld === n ? ' selected' : ''}>${l}</option>`).join('')}
+      ${ld != null && !LEADS.some(l => l[0] === ld) ? `<option value="${ld}" selected>${ld}日前</option>` : ''}
+      <option value="custom">日数を指定…</option></select><span class="k">から</span></div>` : ''}</div>`;
+}
+function vTask(id, td) {
+  const t = S.tasks.get(id); if (!live(t)) return null;
+  const par = t.parentId ? S.tasks.get(t.parentId) : null;
+  const sched = t.list === 'someday' ? 'someday' : t.when ? (t.when <= td ? 'today' : 'date') : (t.list === 'anytime' || t.projectId || t.areaId) ? 'anytime' : 'inbox';
+  const where = t.completedAt ? 'ログブック' : isInbox(t) ? 'Inbox' : inToday(t, td) ? '今日' : inUpcoming(t, td) ? '予定' : t.list === 'someday' ? 'いつか' : 'いつでも';
+  const ks = t.parentId ? [] : kids(t.id).sort(byOrder);
+  const b = `<textarea class="dtitle" data-tf="title" rows="1" placeholder="タイトル">${esc(t.title)}</textarea>
+  <div class="fld"><textarea class="dnotes" data-tf="notes" rows="2" placeholder="メモ">${esc(t.notes)}</textarea></div>
+  <div class="fld"><span class="lb">いつやる</span><div class="chips">
+    <button type="button" class="chip${sched === 'today' ? ' on' : ''}" data-a="sched" data-v="today">今日</button>
+    <button type="button" class="chip${sched === 'anytime' ? ' on' : ''}" data-a="sched" data-v="anytime">いつでも</button>
+    <button type="button" class="chip${sched === 'someday' ? ' on' : ''}" data-a="sched" data-v="someday">いつか</button>
+    ${sched !== 'inbox' && !t.parentId ? `<button type="button" class="chip" data-a="sched" data-v="inbox">Inboxに戻す</button>` : ''}
+  </div><div class="dline" style="margin-top:10px"><span class="k">日付</span><input type="date" class="dinp" data-a="when" value="${t.when || ''}">${t.when ? `<button type="button" class="x" data-a="whenclr" aria-label="日付を消す">×</button>` : ''}</div></div>
+  ${deadlineField(t, td, 't')}
+  ${par ? `<div class="fld"><span class="lb">親タスク</span><button type="button" class="lnk" style="padding:0" data-a="open" data-id="${par.id}">${esc(par.title)}</button></div>`
+        : `<div class="fld"><span class="lb">プロジェクト・エリア</span><select class="sel" data-a="place">${placeOptions(t)}</select></div>`}
+  <div class="fld"><span class="lb">録音</span><div class="audio" id="daudio">${t.audioId ? '<span class="k">読み込み中…</span>' : `<button type="button" class="rec" data-a="drec"><span class="dot"></span><span>録音</span></button>`}</div></div>
+  ${t.parentId ? '' : `<div class="sec"><span>子タスク</span><span>${ks.filter(k => k.completedAt).length}/${ks.length}</span></div>
+  ${ks.map(k => row(k, td, { child: true })).join('')}
+  <div class="subin"><input type="text" id="subadd" placeholder="＋ 子タスクを追加" enterkeyhint="done"></div>`}
+  <p class="pathline">いまの場所：${where}${t.completedAt ? '' : ''}</p>
+  <div class="btns"><button type="button" class="btn${t.completedAt ? '' : ' pri'}" data-a="check" data-id="${t.id}">${t.completedAt ? '未完了に戻す' : '完了にする'}</button><button type="button" class="btn dan" data-a="deltask">削除</button></div>`;
+  return { sub: t.parentId ? '子タスク' : 'タスク', title: where, body: b, after: v => { v.querySelectorAll('textarea').forEach(autosize); loadAudio(t); } };
+}
+function autosize(el) { if (!el) return; el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; }
+
+/* ---------- actions ---------- */
+let undoFn = null, toastTimer;
+function toast(msg, undo) {
+  $('#toastt').textContent = msg; $('#toastu').hidden = !undo; undoFn = undo || null;
+  $('#toast').classList.add('on'); clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $('#toast').classList.remove('on'); undoFn = null; }, undo ? 5000 : 2200);
+}
+$('#toastu').addEventListener('click', () => { const f = undoFn; undoFn = null; $('#toast').classList.remove('on'); f && f(); });
+
+async function toggleDone(id, rowEl) {
+  const t = S.tasks.get(id); if (!t) return;
+  if (t.completedAt) { t.completedAt = null; await saveTask(t); render(); return; }
+  const ok = openKids(t.id);
+  let alsoKids = [];
+  if (ok.length) {
+    if (!confirm(`未完了の子タスクが${ok.length}件あります。子タスクもすべて完了にしますか？`)) return;
+    alsoKids = ok;
+  }
+  const ts = now();
+  [t, ...alsoKids].forEach(x => { x.completedAt = ts; saveTask(x); });
+  if (rowEl) { rowEl.querySelector('.cb')?.classList.add('on'); rowEl.querySelector('.tt')?.classList.add('dn'); rowEl.classList.add('gone'); }
+  const inDetail = cur().v === 'task' && cur().id === id;
+  if (inDetail) render(); else setTimeout(render, 900);
+  toast('完了にしました', () => { [t, ...alsoKids].forEach(x => { x.completedAt = null; saveTask(x); }); render(); });
+}
+function delTask(id) {
+  const t = S.tasks.get(id); const ts = now(); const all = [t, ...kids(id)];
+  all.forEach(x => { x.deletedAt = ts; saveTask(x); });
+  back();
+  toast('削除しました', () => { all.forEach(x => { x.deletedAt = null; saveTask(x); }); render(); });
+}
+function askLead(cur) {
+  const v = prompt('締切の何日前から印を付けますか？（日数）', cur || '');
+  if (v === null) return undefined; const n = parseInt(v, 10);
+  return n > 0 && n < 1000 ? n : undefined;
+}
+async function askName(title, val = '') { const v = prompt(title, val); return v && v.trim() ? v.trim() : null; }
+
+document.addEventListener('click', async e => {
+  const el = e.target.closest('[data-a]'); if (!el || el.tagName === 'SELECT' || el.tagName === 'INPUT') return;
+  const a = el.dataset.a, id = el.dataset.id, c = cur();
+  switch (a) {
+    case 'back': back(); break;
+    case 'open': go('task', id); break;
+    case 'check': toggleDone(id, el.closest('.row')); break;
+    case 'fold': e.stopPropagation(); S.meta.collapsed[id] = !S.meta.collapsed[id]; saveMeta(); render(); break;
+    case 'proj': go('project', id); break;
+    case 'area': go('area', id); break;
+    case 'list': go('list', id); break;
+    case 'newproj': { const n = await askName('新しいプロジェクトの名前'); if (!n) break;
+      const p = { id: uid(), title: n, notes: '', areaId: el.dataset.area || null, deadline: null, leadDays: null, completedAt: null, order: Date.now(), createdAt: now(), updatedAt: now(), deletedAt: null };
+      await saveProject(p); go('project', p.id); break; }
+    case 'newarea': { const n = await askName('新しいエリアの名前（例：仕事、家、健康）'); if (!n) break;
+      await saveArea({ id: uid(), title: n, order: Date.now(), createdAt: now(), updatedAt: now(), deletedAt: null }); render(); break; }
+    case 'renproj': { const p = S.projects.get(c.id); const n = await askName('プロジェクト名', p.title); if (n) { p.title = n; await saveProject(p); render(); } break; }
+    case 'renarea': { const ar = S.areas.get(c.id); const n = await askName('エリア名', ar.title); if (n) { ar.title = n; await saveArea(ar); render(); } break; }
+    case 'moveup': case 'movedown': {
+      const as = [...S.areas.values()].filter(live).sort(byOrder); const i = as.findIndex(x => x.id === c.id); const j = a === 'moveup' ? i - 1 : i + 1;
+      if (j < 0 || j >= as.length) break; const o = as[i].order; as[i].order = as[j].order; as[j].order = o;
+      if (as[i].order === as[j].order) as[i].order += (a === 'moveup' ? -1 : 1);
+      await saveArea(as[i]); await saveArea(as[j]); toast(a === 'moveup' ? '上へ移動しました' : '下へ移動しました'); break; }
+    case 'delarea': { const ar = S.areas.get(c.id);
+      if (!confirm(`エリア「${ar.title}」を削除しますか？中のプロジェクトとタスクは消えず「エリアなし」になります。`)) break;
+      ar.deletedAt = now(); await saveArea(ar);
+      for (const p of S.projects.values()) if (p.areaId === ar.id) { p.areaId = null; await saveProject(p); }
+      for (const t of S.tasks.values()) if (t.areaId === ar.id) { t.areaId = null; if (t.list === 'inbox' && !t.projectId && !t.parentId) t.list = 'anytime'; await saveTask(t); }
+      back(); break; }
+    case 'doneproj': { const p = S.projects.get(c.id); const open = T().filter(t => t.projectId === p.id && active(t));
+      if (open.length && !confirm(`未完了のタスクが${open.length}件あります。すべて完了にしてプロジェクトを終えますか？`)) break;
+      const ts = now(); open.forEach(t => { t.completedAt = ts; saveTask(t); }); p.completedAt = ts; await saveProject(p); back();
+      toast('プロジェクトを完了しました', () => { open.forEach(t => { t.completedAt = null; saveTask(t); }); p.completedAt = null; saveProject(p); render(); }); break; }
+    case 'reopenproj': { const p = S.projects.get(id); p.completedAt = null; await saveProject(p); render(); toast('プロジェクトを再開しました'); break; }
+    case 'delproj': { const p = S.projects.get(c.id); const ts = T().filter(t => t.projectId === p.id);
+      if (!confirm(`プロジェクト「${p.title}」と中のタスク${ts.length}件を削除しますか？`)) break;
+      const d = now(); p.deletedAt = d; await saveProject(p); ts.forEach(t => { t.deletedAt = d; saveTask(t); }); back();
+      toast('削除しました', () => { p.deletedAt = null; saveProject(p); ts.forEach(t => { t.deletedAt = null; saveTask(t); }); render(); }); break; }
+    case 'addto': openSheet({ projectId: id, list: 'anytime' }, S.projects.get(id).title + ' に追加'); break;
+    case 'addtoarea': openSheet({ areaId: id, list: 'anytime' }, S.areas.get(id).title + ' に追加'); break;
+    case 'pdeadlineclr': { const p = S.projects.get(c.id); p.deadline = null; await saveProject(p); render(); break; }
+    case 'sched': { const t = S.tasks.get(c.id); const v = el.dataset.v;
+      if (v === 'today') { t.when = today(); if (t.list !== 'anytime') t.list = 'anytime'; }
+      if (v === 'anytime') { t.when = null; t.list = 'anytime'; }
+      if (v === 'someday') { t.when = null; t.list = 'someday'; }
+      if (v === 'inbox') { t.when = null; t.list = 'inbox'; t.projectId = null; t.areaId = null; kids(t.id).forEach(k => { k.projectId = null; k.areaId = null; saveTask(k); }); }
+      await saveTask(t); render(); toast({ today: '今日に入れました', anytime: '「いつでも」に入れました', someday: '「いつか」に入れました', inbox: 'Inbox に戻しました' }[v]); break; }
+    case 'whenclr': { const t = S.tasks.get(c.id); t.when = null; await saveTask(t); render(); break; }
+    case 'tdeadlineclr': { const t = S.tasks.get(c.id); t.deadline = null; await saveTask(t); render(); break; }
+    case 'deltask': delTask(c.id); break;
+    case 'drec': startDetailRec(c.id); break;
+    case 'export': exportData(false); break;
+    case 'exportfull': exportData(true); break;
+    case 'import': $('#importfile').click(); break;
+  }
+});
+document.addEventListener('change', async e => {
+  const el = e.target; const a = el.dataset.a; if (!a) return; const c = cur();
+  if (a === 'when') { const t = S.tasks.get(c.id); t.when = el.value || null; if (t.when && t.list !== 'someday') t.list = 'anytime'; if (t.when && t.list === 'someday') t.list = 'anytime'; await saveTask(t); render(); }
+  if (a === 'tdeadline' || a === 'pdeadline') { const x = a[0] === 't' ? S.tasks.get(c.id) : S.projects.get(c.id); x.deadline = el.value || null; await (a[0] === 't' ? saveTask(x) : saveProject(x)); render(); }
+  if (a === 'tlead' || a === 'plead') {
+    const x = a[0] === 't' ? S.tasks.get(c.id) : S.projects.get(c.id);
+    if (el.value === 'custom') { const n = askLead(x.leadDays); if (n !== undefined) x.leadDays = n; }
+    else x.leadDays = el.value === '' ? null : +el.value;
+    await (a[0] === 't' ? saveTask(x) : saveProject(x)); render();
+  }
+  if (a === 'place') {
+    const t = S.tasks.get(c.id); const v = el.value;
+    t.projectId = v.startsWith('p:') ? v.slice(2) : null;
+    t.areaId = v.startsWith('a:') ? v.slice(2) : (t.projectId ? (S.projects.get(t.projectId).areaId || null) : null);
+    if ((t.projectId || t.areaId) && t.list === 'inbox') t.list = 'anytime';
+    await saveTask(t); kids(t.id).forEach(k => { k.projectId = t.projectId; k.areaId = t.areaId; saveTask(k); }); render();
+  }
+  if (a === 'parea') { const p = S.projects.get(c.id); p.areaId = el.value || null; await saveProject(p);
+    T().filter(t => t.projectId === p.id).forEach(t => { t.areaId = p.areaId; saveTask(t); }); render(); }
+  if (a === 'deflead') { if (el.value === 'custom') { const n = askLead(S.meta.defaultLead); if (n !== undefined) S.meta.defaultLead = n; } else S.meta.defaultLead = +el.value; await saveMeta(); render(); }
+});
+let typeTimer;
+document.addEventListener('input', e => {
+  const el = e.target;
+  if (el.dataset.tf) { autosize(el); const t = S.tasks.get(cur().id); t[el.dataset.tf] = el.value; clearTimeout(typeTimer); typeTimer = setTimeout(() => saveTask(t), 300); }
+  if (el.dataset.pf) { autosize(el); const p = S.projects.get(cur().id); p.notes = el.value; clearTimeout(typeTimer); typeTimer = setTimeout(() => saveProject(p), 300); }
+});
+document.addEventListener('keydown', e => {
+  if (e.target.dataset?.tf === 'title' && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); e.target.blur(); }
+  if (e.target.id === 'subadd' && e.key === 'Enter' && !e.isComposing) {
+    e.preventDefault(); const v = e.target.value.trim(); if (!v) return;
+    const p = S.tasks.get(cur().id);
+    saveTask(newTask({ title: v, parentId: p.id, projectId: p.projectId, areaId: p.areaId, list: 'anytime', order: Date.now() }));
+    render(); setTimeout(() => $('#subadd')?.focus(), 0);
+  }
+});
+
+/* ---------- audio ---------- */
+const audioURLs = new Map();
+async function loadAudio(t) {
+  const box = $('#daudio'); if (!box || !t.audioId) return;
+  const a = await getOne('audio', t.audioId);
+  if (!a) { box.innerHTML = '<span class="k">録音が見つかりません</span>'; return; }
+  let u = audioURLs.get(a.id); if (!u) { u = URL.createObjectURL(a.blob); audioURLs.set(a.id, u); }
+  box.innerHTML = `<audio controls preload="metadata" src="${u}"></audio><span class="k">${fmtDur(a.duration)}</span><button type="button" class="btn dan" id="delaudio">録音を削除</button>`;
+  $('#delaudio').onclick = async () => { if (!confirm('録音を削除しますか？')) return; t.audioId = null; await saveTask(t); render(); };
+}
+const fmtDur = s => s ? `${Math.floor(s / 60)}:${pad(Math.floor(s % 60))}` : '';
+const MAX_REC = 300;
+class Recorder {
+  constructor(onTick, onStop) { this.onTick = onTick; this.onStop = onStop; }
+  async start() {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { alert('この端末では録音を使えません。'); return false; }
+    try { this.stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch (e) { alert('マイクを使えませんでした。iPhone の「設定」→「Safari」→「マイク」（またはこのアプリ）でマイクを許可してください。文字の入力はこのまま続けられます。'); return false; }
+    const type = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find(t => MediaRecorder.isTypeSupported?.(t));
+    this.mr = new MediaRecorder(this.stream, type ? { mimeType: type } : undefined);
+    this.chunks = []; this.mr.ondataavailable = e => e.data.size && this.chunks.push(e.data);
+    this.mr.onstop = () => { this.stream.getTracks().forEach(t => t.stop()); clearInterval(this.iv);
+      const blob = new Blob(this.chunks, { type: this.mr.mimeType || type || 'audio/mp4' });
+      this.onStop({ blob, duration: (Date.now() - this.t0) / 1000 }); };
+    this.t0 = Date.now(); this.mr.start(1000);
+    this.iv = setInterval(() => { const s = (Date.now() - this.t0) / 1000; this.onTick(s); if (s >= MAX_REC) this.stop(); }, 250);
+    return true;
+  }
+  stop() { if (this.mr && this.mr.state !== 'inactive') this.mr.stop(); }
+  get on() { return this.mr && this.mr.state === 'recording'; }
+}
+async function storeAudio(clip) { const id = uid(); await put('audio', { id, blob: clip.blob, type: clip.blob.type, duration: clip.duration, createdAt: now(), updatedAt: now(), deletedAt: null }); return id; }
+let detailRec = null;
+async function startDetailRec(taskId) {
+  const box = $('#daudio');
+  if (detailRec?.on) { detailRec.stop(); return; }
+  detailRec = new Recorder(s => { const b = box.querySelector('[data-a="drec"] span:last-child'); if (b) b.textContent = '停止 ' + fmtDur(s); },
+    async clip => { const t = S.tasks.get(taskId); t.audioId = await storeAudio(clip); await saveTask(t); detailRec = null; if (cur().id === taskId) render(); });
+  if (await detailRec.start()) box.querySelector('[data-a="drec"]').classList.add('on'); else detailRec = null;
+}
+
+/* ---------- capture sheet ---------- */
+let sheetCtx = {}, sheetRec = null, sheetClip = null, sheetCount = 0;
+const DRAFT = 'gtd-draft';
+function openSheet(ctx = {}, label = 'Inbox に追加', mode = 'text') {
+  sheetCtx = ctx; sheetCount = 0; const l = $('#sdest'); clearTimeout(l._t); l.textContent = label; l.dataset.base = label; l.style.color = '';
+  const d = JSON.parse(localStorage.getItem(DRAFT) || '{}');
+  $('#stitle').value = d.title || ''; $('#snotes').value = d.notes || ''; autosize($('#snotes'));
+  $('#sheetwrap').hidden = false; $('#sheet').style.transform = '';
+  if (mode === 'voice') sheetToggleRec(); else $('#stitle').focus();
+  fitSheet();
+}
+function closeSheet() {
+  if (sheetRec?.on) { sheetRec.onStop = clip => { sheetClip = clip; finishClose(); }; sheetRec.stop(); return; }
+  finishClose();
+}
+function finishClose() {
+  localStorage.setItem(DRAFT, JSON.stringify({ title: $('#stitle').value, notes: $('#snotes').value }));
+  if (sheetClip) { // don't lose a recording: save it as a task
+    saveFromSheet(true);
+  }
+  document.activeElement?.blur(); $('#sheetwrap').hidden = true;
+}
+async function saveFromSheet(closing) {
+  let title = $('#stitle').value.trim(); const notes = $('#snotes').value.trim();
+  if (!title && !notes && !sheetClip) return false;
+  const clip = sheetClip; sheetClip = null; $('#sclip').hidden = true; $('#stitle').value = ''; $('#snotes').value = ''; autosize($('#snotes'));
+  localStorage.removeItem(DRAFT);
+  let audioId = null;
+  if (clip) { audioId = await storeAudio(clip); if (!title) { const d = new Date(); title = `音声メモ ${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`; } }
+  if (!title) title = notes.split('\n')[0].slice(0, 40);
+  await saveTask(newTask({ title, notes: title === notes ? '' : notes, audioId, ...sheetCtx, order: Date.now() }));
+  render();
+  if (closing) toast('録音を保存しました');
+  else { const l = $('#sdest'), base = l.dataset.base || l.textContent; l.dataset.base = base; sheetCount++; l.textContent = `追加しました（${sheetCount}件）`; l.style.color = 'var(--ac)';
+    clearTimeout(l._t); l._t = setTimeout(() => { l.textContent = base; l.style.color = ''; }, 1500); }
+  return true;
+}
+async function sheetToggleRec() {
+  const b = $('#srec');
+  if (sheetRec?.on) { sheetRec.stop(); return; }
+  sheetRec = new Recorder(s => { $('#srect').textContent = '停止 ' + fmtDur(s); },
+    clip => { sheetClip = clip; sheetRec = null; b.classList.remove('on'); $('#srect').textContent = '録音';
+      $('#sclip').innerHTML = `● ${fmtDur(clip.duration)} <button type="button" class="x" id="sclipx" aria-label="録音を消す">×</button>`; $('#sclip').hidden = false;
+      $('#sclipx').onclick = () => { sheetClip = null; $('#sclip').hidden = true; }; });
+  if (await sheetRec.start()) { b.classList.add('on'); $('#srect').textContent = '停止 0:00'; } else sheetRec = null;
+}
+$('#sheet').addEventListener('submit', async e => { e.preventDefault(); if (sheetRec?.on) { sheetRec.onStop = async clip => { sheetClip = clip; sheetRec = null; $('#srec').classList.remove('on'); $('#srect').textContent = '録音'; await saveFromSheet(); }; sheetRec.stop(); return; }
+  await saveFromSheet(); $('#stitle').focus(); });
+$('#stitle').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $('#sheet').requestSubmit(); } });
+$('#snotes').addEventListener('input', e => autosize(e.target));
+$('#srec').addEventListener('click', sheetToggleRec);
+$('#sclose').addEventListener('click', closeSheet);
+$('#sheetbg').addEventListener('click', closeSheet);
+{ // swipe down to close
+  let y0 = null; const g = $('#grip'), sh = $('#sheet');
+  const start = e => { y0 = e.touches ? e.touches[0].clientY : e.clientY; sh.style.transition = 'none'; };
+  const move = e => { if (y0 === null) return; const dy = Math.max(0, (e.touches ? e.touches[0].clientY : e.clientY) - y0); sh.style.transform = `translateY(${dy}px)`; };
+  const end = e => { if (y0 === null) return; const dy = (e.changedTouches ? e.changedTouches[0].clientY : e.clientY) - y0; y0 = null; sh.style.transition = ''; if (dy > 60) closeSheet(); else sh.style.transform = ''; };
+  [g, $('.shead')].forEach(el => { el.addEventListener('touchstart', start, { passive: true }); el.addEventListener('touchmove', move, { passive: true }); el.addEventListener('touchend', end); });
+}
+function fitSheet() { // keep sheet above the iOS keyboard
+  const vv = window.visualViewport; if (!vv) return;
+  const kb = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+  $('#sheet').style.bottom = kb + 'px'; $('#sheet').style.paddingBottom = kb > 0 ? '12px' : '';
+}
+window.visualViewport?.addEventListener('resize', fitSheet);
+window.visualViewport?.addEventListener('scroll', fitSheet);
+
+/* ---------- FAB: tap = text, long-press + slide = choose ---------- */
+{
+  const fab = $('#fab'), wrap = $('#fabwrap'); let timer = null, opened = false, sel = null, start = null;
+  const opts = [...wrap.querySelectorAll('.fo')];
+  const pick = (x, y) => { let best = null, bd = 80; opts.forEach(o => { const r = o.querySelector('i').getBoundingClientRect(); const d = Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2)); if (d < bd) { bd = d; best = o; } }); return best; };
+  const close = () => { opened = false; wrap.classList.remove('open'); opts.forEach(o => o.classList.remove('hi')); sel = null; };
+  const pt = e => e.changedTouches ? e.changedTouches[0] : e;
+  const down = e => { e.preventDefault(); const p = pt(e); start = [p.clientX, p.clientY];
+    timer = setTimeout(() => { opened = true; wrap.classList.add('open'); }, 380); };
+  const move = e => { if (!opened) return; e.preventDefault(); const p = pt(e); const s = pick(p.clientX, p.clientY); if (s !== sel) { opts.forEach(o => o.classList.toggle('hi', o === s)); sel = s; } };
+  // open the sheet synchronously inside touchend/mouseup so iOS shows the keyboard and allows the mic
+  const up = e => {
+    clearTimeout(timer); if (!start) return; start = null; e.preventDefault();
+    if (!opened) { openSheet(); return; }
+    const s = sel; close();
+    if (s) openSheet({}, 'Inbox に追加', s.dataset.o === 'voice' ? 'voice' : 'text');
+  };
+  fab.addEventListener('touchstart', down, { passive: false });
+  fab.addEventListener('touchmove', move, { passive: false });
+  fab.addEventListener('touchend', up, { passive: false });
+  fab.addEventListener('touchcancel', () => { clearTimeout(timer); start = null; close(); });
+  fab.addEventListener('mousedown', down);
+  window.addEventListener('mousemove', e => start && move(e));
+  window.addEventListener('mouseup', e => start && up(e));
+  fab.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openSheet(); } });
+  opts.forEach(o => o.addEventListener('click', () => { close(); openSheet({}, 'Inbox に追加', o.dataset.o === 'voice' ? 'voice' : 'text'); }));
+  $('#scrim').addEventListener('click', close);
+  fab.addEventListener('contextmenu', e => e.preventDefault());
+}
+
+/* ---------- tabs: tap + swipe on footer ---------- */
+{
+  const bar = $('#tabs'); let x0 = null, y0 = null, swiped = false;
+  bar.addEventListener('click', e => { if (swiped) { swiped = false; return; } const b = e.target.closest('[data-tab]'); if (b) setTab(b.dataset.tab); });
+  bar.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; swiped = false; }, { passive: true });
+  bar.addEventListener('touchend', e => {
+    if (x0 === null) return; const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0; x0 = null;
+    if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      swiped = true; setTimeout(() => swiped = false, 400);
+      const i = TABS.indexOf(nav.tab) + (dx < 0 ? 1 : -1);
+      if (i >= 0 && i < TABS.length) setTab(TABS[i], dx < 0 ? 'r' : 'l');
+    }
+  });
+}
+
+/* ---------- backup ---------- */
+const b64 = blob => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
+async function exportData(withAudio) {
+  const data = { app: 'gtd', format: 1, version: VERSION, exportedAt: now(),
+    tasks: [...S.tasks.values()], projects: [...S.projects.values()], areas: [...S.areas.values()], settings: S.meta, audio: [] };
+  if (withAudio) for (const a of await getAll('audio')) data.audio.push({ ...a, blob: undefined, dataURL: await b64(a.blob) });
+  const d = new Date(); const name = `gtd-backup-${dstr(d)}${withAudio ? '-full' : ''}.json`;
+  const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
+  let ok = false;
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); ok = true; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  if (!ok) { const u = URL.createObjectURL(file); const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 5000); }
+  S.meta.lastExport = now(); await saveMeta(); render(); toast('書き出しました');
+}
+$('#importfile').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  let data; try { data = JSON.parse(await f.text()); } catch { alert('ファイルを読めませんでした。'); return; }
+  if (data.app !== 'gtd' || !Array.isArray(data.tasks)) { alert('このアプリのバックアップではないようです。'); return; }
+  const n = data.tasks.filter(t => !t.deletedAt).length;
+  if (!confirm(`${new Date(data.exportedAt).toLocaleString('ja-JP')} のバックアップ（タスク${n}件）を読み込みます。今のデータはすべて置き換わります。よろしいですか？`)) return;
+  const keepAudio = !data.audio?.length;
+  const stores = keepAudio ? ['tasks', 'projects', 'areas', 'meta'] : ['tasks', 'projects', 'areas', 'meta', 'audio'];
+  const audio = [];
+  for (const a of data.audio || []) { const blob = await (await fetch(a.dataURL)).blob(); const { dataURL, ...rest } = a; audio.push({ ...rest, blob }); }
+  await new Promise((res, rej) => {
+    const t = db.transaction(stores, 'readwrite');
+    stores.forEach(s => t.objectStore(s).clear());
+    data.tasks.forEach(x => t.objectStore('tasks').put(x)); (data.projects || []).forEach(x => t.objectStore('projects').put(x));
+    (data.areas || []).forEach(x => t.objectStore('areas').put(x)); t.objectStore('meta').put({ ...S.meta, ...(data.settings || {}), id: 'settings' });
+    audio.forEach(x => t.objectStore('audio').put(x));
+    t.oncomplete = res; t.onerror = () => rej(t.error);
+  });
+  await loadAll(); nav.stack = []; render(); toast('読み込みました' + (keepAudio ? '（録音は今のものを残しました）' : ''));
+});
+
+/* ---------- boot ---------- */
+async function loadAll() {
+  const [ts, ps, as, ms] = await Promise.all(['tasks', 'projects', 'areas', 'meta'].map(getAll));
+  S.tasks = new Map(ts.map(x => [x.id, x])); S.projects = new Map(ps.map(x => [x.id, x])); S.areas = new Map(as.map(x => [x.id, x]));
+  const m = ms.find(x => x.id === 'settings'); if (m) S.meta = { collapsed: {}, ...m };
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && today() !== lastDay) render(); });
+setInterval(() => { if (!document.hidden && today() !== lastDay) render(); }, 60000);
+
+(async () => {
+  try { db = await openDB(); await loadAll(); }
+  catch (e) { document.body.innerHTML = '<p style="padding:40px 16px">データを開けませんでした。プライベートブラウズでは使えません。</p>'; return; }
+  history.replaceState({ d: 0 }, '');
+  render();
+  navigator.storage?.persist?.();
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js');
+})();
+})();
