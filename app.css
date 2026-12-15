@@ -5,7 +5,7 @@
  --ac:#ff6e83;--on-ac:#111;
  --f:"Inter","Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif;
  --m:16px;--st:env(safe-area-inset-top,0px);--sb:env(safe-area-inset-bottom,0px);
- --hh:96px;--fh:49px;--fr:var(--m);--fb:max(0px,calc(var(--sb) - 20px))}
+ --hh:96px;--fh:49px;--fr:var(--m);--fb:var(--sb)}
 .flush{--fb:0px}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);overscroll-behavior:none}

@@ -1,7 +1,7 @@
 /* GTD — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.3.4';
+const VERSION = '0.3.5';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -971,6 +971,8 @@ setInterval(() => { if (!document.hidden && today() !== lastDay) render(); }, 60
   try { db = await openDB(); await loadAll(); await migrate(); }
   catch (e) { document.body.innerHTML = '<p style="padding:40px 16px">データを開けませんでした。プライベートブラウズでは使えません。</p>'; return; }
   if (!S.meta.since) { S.meta.since = today(); saveMeta(); }
+  // 0.3.5: the big gap was an iOS bug (fixed in 0.3.4); go back once to the standard home-bar margin
+  if (!S.meta.flushReset) { S.meta.flushReset = 1; S.meta.footerFlush = false; saveMeta(); }
   rollover(today()); applyLayout();
   history.replaceState({ d: 0 }, '');
   render(); checkBackup(); sessionStorage.removeItem('gtd-resume-stt');
