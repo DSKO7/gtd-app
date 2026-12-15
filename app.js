@@ -1,7 +1,7 @@
 /* GTD — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.2.2';
+const VERSION = '0.2.3';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -727,7 +727,7 @@ async function sheetToggleRec() {
 }
 $('#sheet').addEventListener('submit', e => {
   e.preventDefault();
-  if (stt) { stt.onresult = null; stt.abort(); }
+  if (stt) { sttGen++; stt.abort(); stt = null; $('#sstt').classList.remove('on'); $('#sstt').firstElementChild.textContent = '話して入力'; }
   $('#stitle').focus(); // synchronously, inside the tap, so iOS keeps the keyboard up
   if (sheetRec?.on) { afterRec = () => saveFromSheet(); sheetRec.stop(); return; }
   saveFromSheet();
@@ -741,19 +741,20 @@ $('#srec').addEventListener('click', sheetToggleRec);
 let stt = null;
 // iOS often keeps listening after you stop talking and only hands over the words on stop(),
 // so: tap again to finish, stop by itself 1.5 s after the last words, give up after 8 s with nothing heard
-let sttTimer = null;
+let sttTimer = null, sttObj = null, sttGen = 0;
 function sttToggle() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition, b = $('#sstt');
   if (stt) { clearTimeout(sttTimer); stt.stop(); b.firstElementChild.textContent = '文字にしています…'; return; }
   if (!SR) { toast('この端末では「話して入力」を使えません'); return; }
   if (sheetRec?.on) { toast('録音中は使えません'); return; }
   const el = $('#stitle'), before = el.value ? el.value + ' ' : '';
-  stt = new SR(); stt.lang = 'ja-JP'; stt.interimResults = true; stt.continuous = true;
-  const me = stt; let heard = false;
-  const arm = ms => { clearTimeout(sttTimer); sttTimer = setTimeout(() => { if (stt === me) { me.stop(); if (!heard) toast('聞き取れませんでした。もう一度押して話してください'); } }, ms); };
-  stt.onresult = e => { if (stt !== me) return; let txt = ''; for (const r of e.results) txt += r[0].transcript; el.value = before + txt; heard = true; arm(1500); };
+  // reuse one recogniser for the whole app session: on iOS home-screen apps a second new instance often never delivers results
+  sttObj = sttObj || new SR(); stt = sttObj; stt.lang = 'ja-JP'; stt.interimResults = true; stt.continuous = true;
+  const me = ++sttGen; let heard = false;
+  const arm = ms => { clearTimeout(sttTimer); sttTimer = setTimeout(() => { if (stt && sttGen === me) { stt.stop(); if (!heard) toast('聞き取れませんでした。もう一度押して話してください'); } }, ms); };
+  stt.onresult = e => { if (!stt || sttGen !== me) return; let txt = ''; for (const r of e.results) txt += r[0].transcript; el.value = before + txt; heard = true; arm(1500); };
   stt.onerror = e => { if (e.error === 'aborted') return; const m = { 'not-allowed': 'マイクか音声認識が許可されていません（設定 → このアプリ／Safari）', 'service-not-allowed': '音声認識を使えません。設定 → 一般 → キーボード →「音声入力」をオンにしてください', 'no-speech': '声が聞き取れませんでした', 'network': '音声認識にはネット接続が必要です' }[e.error] || '音声認識エラー：' + e.error; toast(m); };
-  stt.onend = () => { if (stt !== me && stt) return; clearTimeout(sttTimer); stt = null; b.classList.remove('on'); b.firstElementChild.textContent = '話して入力'; };
+  stt.onend = () => { if (sttGen !== me) return; clearTimeout(sttTimer); stt = null; b.classList.remove('on'); b.firstElementChild.textContent = '話して入力'; };
   try { stt.start(); arm(8000); b.classList.add('on'); b.firstElementChild.textContent = '聞いています（押して終了）'; } catch (e) { stt = null; toast('開始できませんでした：' + e.message); }
 }
 $('#sstt').addEventListener('click', sttToggle);
