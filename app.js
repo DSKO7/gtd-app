@@ -1,7 +1,7 @@
 /* GTD — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.2.5';
+const VERSION = '0.2.6';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -434,7 +434,7 @@ function vLabel(id) {
   const warn = nearRose(l.color);
   const b = `<div class="fld"><span class="lb">名前</span><input class="dnotes" data-lf="title" value="${esc(l.title)}" style="min-height:44px"></div>
   <div class="fld"><span class="lb">色</span><div class="chips">${PRESETS.map(c => `<button type="button" class="sw${c.toLowerCase() === (l.color || '').toLowerCase() ? ' on' : ''}" data-a="lcolor" data-v="${c}" style="background:${c}" aria-label="${c}"></button>`).join('')}
-</div>
+<label class="sw cp" aria-label="パレットから選ぶ"><input type="color" data-a="lcolorpick" value="${l.color || '#7aa7f0'}">＋</label></div>
     <p class="k" style="margin:14px 0 4px">自由に選ぶ（つまみを左右に動かす）</p>
     ${(() => { const [h, sa] = hexToHsl(l.color || '#7aa7f0'); return `
     <label class="rng"><span class="k">色</span><input type="range" min="0" max="359" step="1" value="${Math.round(h)}" data-a="lhue" class="hue"></label>
@@ -602,6 +602,7 @@ document.addEventListener('change', async e => {
   if (a === 'tproj') { const t = S.tasks.get(c.id); let v = el.value; if (v === '__new') { const p = createProject(); v = p ? p.id : t.projectId; } t.projectId = v || null; await saveTask(t); render(); }
   if (a === 'tlabel' || a === 'plabel') { const x = a === 'tlabel' ? S.tasks.get(c.id) : S.projects.get(c.id); let v = el.value; if (v === '__new') { const l = createLabel(); v = l ? l.id : x.labelId; } x.labelId = v || null; await (a === 'tlabel' ? saveTask(x) : saveProject(x)); render(); }
   if (a === 'lhue' || a === 'lsat') { await saveLabel(S.labels.get(c.id)); render(); }
+  if (a === 'lcolorpick') { const l = S.labels.get(c.id); l.color = el.value; await saveLabel(l); render(); }
   if (a === 'rep' || a === 'repdom') {
     const t = S.tasks.get(c.id); const base = t.when || today(); const d = parseD(base);
     if (a === 'repdom') t.repeat.dom = el.value === 'last' ? 'last' : +el.value;
@@ -753,21 +754,43 @@ $('#srec').addEventListener('click', sheetToggleRec);
 let stt = null;
 // iOS often keeps listening after you stop talking and only hands over the words on stop(),
 // so: tap again to finish, stop by itself 1.5 s after the last words, give up after 8 s with nothing heard
-let sttTimer = null, sttObj = null, sttGen = 0;
+// Workaround for iOS home-screen apps, where only the first recogniser of a page ever returns words:
+//  1) every attempt gets a brand-new hidden frame (a fresh page) with its own recogniser;
+//  2) if that still hears nothing on a later attempt, offer a quick reload of the app that reopens the sheet as it was.
+let sttTimer = null, sttGen = 0, sttFrame = null, sttUsed = 0;
+function freshSR() {
+  try {
+    sttFrame?.remove(); sttFrame = document.createElement('iframe'); sttFrame.src = 'about:blank'; sttFrame.setAttribute('aria-hidden', 'true');
+    sttFrame.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;border:0'; document.body.appendChild(sttFrame);
+    const w = sttFrame.contentWindow; const SR = w.SpeechRecognition || w.webkitSpeechRecognition; if (SR) return new SR();
+  } catch {}
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition; return SR ? new SR() : null;
+}
+const RESUME = 'gtd-resume-stt';
+function sttReload() { // keep what is typed, reload, reopen the sheet
+  sessionStorage.setItem(RESUME, JSON.stringify({ title: $('#stitle').value, notes: $('#snotes').value, ctx: sheetCtx, label: $('#sdest').dataset.base }));
+  location.reload();
+}
+function sttResume() {
+  const r = JSON.parse(sessionStorage.getItem(RESUME) || 'null'); if (!r) return; sessionStorage.removeItem(RESUME);
+  openSheet(r.ctx || {}, r.label || 'Inbox に追加'); $('#stitle').value = r.title || ''; $('#snotes').value = r.notes || '';
+  toast('準備できました。「話して入力」を押して話してください');
+}
 function sttToggle() {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition, b = $('#sstt');
+  const b = $('#sstt');
   if (stt) { clearTimeout(sttTimer); stt.stop(); b.firstElementChild.textContent = '文字にしています…'; return; }
-  if (!SR) { toast('この端末では「話して入力」を使えません'); return; }
   if (sheetRec?.on) { toast('録音中は使えません'); return; }
+  const rec = freshSR(); if (!rec) { toast('この端末では「話して入力」を使えません'); return; }
   const el = $('#stitle'), before = el.value ? el.value + ' ' : '';
-  // reuse one recogniser for the whole app session: on iOS home-screen apps a second new instance often never delivers results
-  sttObj = sttObj || new SR(); stt = sttObj; stt.lang = 'ja-JP'; stt.interimResults = true; stt.continuous = true;
-  const me = ++sttGen; let heard = false;
-  const arm = ms => { clearTimeout(sttTimer); sttTimer = setTimeout(() => { if (stt && sttGen === me) { stt.stop(); if (!heard) toast('聞き取れませんでした。もう一度押して話してください'); } }, ms); };
+  stt = rec; stt.lang = 'ja-JP'; stt.interimResults = true; stt.continuous = true;
+  const me = ++sttGen, attempt = ++sttUsed; let heard = false;
+  const fail = () => attempt > 1 ? toast('うまく聞き取れませんでした', sttReload, '読み込み直して続ける') : toast('聞き取れませんでした。もう一度押して話してください');
+  const arm = ms => { clearTimeout(sttTimer); sttTimer = setTimeout(() => { if (stt && sttGen === me) { stt.stop(); if (!heard) fail(); } }, ms); };
   stt.onresult = e => { if (!stt || sttGen !== me) return; let txt = ''; for (const r of e.results) txt += r[0].transcript; el.value = before + txt; heard = true; arm(1500); };
-  stt.onerror = e => { if (e.error === 'aborted') return; const m = { 'not-allowed': 'マイクか音声認識が許可されていません（設定 → このアプリ／Safari）', 'service-not-allowed': '音声認識を使えません。設定 → 一般 → キーボード →「音声入力」をオンにしてください', 'no-speech': '声が聞き取れませんでした', 'network': '音声認識にはネット接続が必要です' }[e.error] || '音声認識エラー：' + e.error; toast(m); };
+  stt.onerror = e => { if (e.error === 'aborted' || sttGen !== me) return; const m = { 'not-allowed': 'マイクか音声認識が許可されていません（設定 → このアプリ／Safari）', 'service-not-allowed': '音声認識を使えません。設定 → 一般 → キーボード →「音声入力」をオンにしてください', 'no-speech': '声が聞き取れませんでした', 'network': '音声認識にはネット接続が必要です' }[e.error];
+    if (m) toast(m); else if (attempt > 1) toast('音声認識が止まりました（' + e.error + '）', sttReload, '読み込み直して続ける'); else toast('音声認識エラー：' + e.error); };
   stt.onend = () => { if (sttGen !== me) return; clearTimeout(sttTimer); stt = null; b.classList.remove('on'); b.firstElementChild.textContent = '話して入力'; };
-  try { stt.start(); arm(8000); b.classList.add('on'); b.firstElementChild.textContent = '聞いています（押して終了）'; } catch (e) { stt = null; toast('開始できませんでした：' + e.message); }
+  try { stt.start(); arm(8000); b.classList.add('on'); b.firstElementChild.textContent = '聞いています（押して終了）'; } catch (e) { stt = null; toast('開始できませんでした：' + e.message, attempt > 1 ? sttReload : null, '読み込み直して続ける'); }
 }
 $('#sstt').addEventListener('click', sttToggle);
 $('#sclose').addEventListener('click', closeSheet);
@@ -953,7 +976,7 @@ setInterval(() => { if (!document.hidden && today() !== lastDay) render(); }, 60
   if (!S.meta.since) { S.meta.since = today(); saveMeta(); }
   rollover(today()); applyLayout();
   history.replaceState({ d: 0 }, '');
-  render(); checkBackup();
+  render(); checkBackup(); sttResume();
   navigator.storage?.persist?.();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js');
 })();
