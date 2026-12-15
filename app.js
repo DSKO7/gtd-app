@@ -1,7 +1,7 @@
 /* GTD — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.2.10';
+const VERSION = '0.3.0';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -222,6 +222,7 @@ function render(anim) {
   if (!anim && old.scrollTop) v.scrollTop = old.scrollTop;
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === nav.tab));
   const ib = tops().filter(t => where(t, td) === 'inbox').length; $('#tn-inbox').textContent = ib ? ib : '';
+  $('#tn-day').textContent = new Date().getDate();
   $('#fabwrap').hidden = !(c.v === 'inbox');
   h.after && h.after(v);
 }
