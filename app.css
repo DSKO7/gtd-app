@@ -21,7 +21,7 @@ button{background:none;border:0;padding:0;cursor:pointer;border-radius:0}
 /* header 96 */
 .hdr{padding:var(--st) var(--m) 0;display:grid;grid-template-rows:32px 1fr;border-bottom:1px solid var(--ink);font-feature-settings:"palt" 1;padding-bottom:10px}
 .hdr .sub{font-size:12px;line-height:16px;color:var(--i3);align-self:end;display:flex;justify-content:space-between;align-items:flex-end;gap:12px}
-.hdr .back{color:var(--ac);font-size:15px;line-height:20px;min-height:44px;margin-top:-12px;display:flex;align-items:flex-end;padding-right:16px;margin-left:-2px}
+.hdr .back{color:var(--ac);font-size:15px;line-height:20px;min-height:44px;margin-bottom:-12px;padding-top:12px;display:flex;align-items:flex-start;align-self:start;padding-right:16px;margin-left:-2px}
 .hdr .tr{align-self:end;display:flex;justify-content:space-between;align-items:flex-end;gap:12px}
 .hdr .h1{font-size:40px;line-height:44px;font-weight:700;letter-spacing:-.025em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hdr .h1.sm{font-size:28px;line-height:36px}

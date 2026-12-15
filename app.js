@@ -1,7 +1,7 @@
 /* GTD v0.1 — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.1.1';
+const VERSION = '0.1.2';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -129,7 +129,7 @@ function backLabel() {
   return '戻る';
 }
 function hdr(sub, title, count, backTo, small) {
-  return `<div class="sub">${backTo ? `<button type="button" class="back" data-a="back">‹ ${esc(backTo)}</button>` : `<span>${esc(sub)}</span>`}${backTo && sub ? `<span>${esc(sub)}</span>` : ''}</div>
+  return `<div class="sub">${backTo ? `<button type="button" class="back" data-a="back">‹ ${esc(backTo)}</button>` : `<span>${esc(sub)}</span>`}${backTo && sub && sub !== backTo ? `<span>${esc(sub)}</span>` : ''}</div>
   <div class="tr"><span class="h1${small ? ' sm' : ''}">${esc(title)}</span>${count !== undefined && count !== null ? `<span class="cnt">${count}</span>` : ''}</div>`;
 }
 
@@ -304,7 +304,7 @@ function vTask(id, td) {
   const sched = t.list === 'someday' ? 'someday' : t.when ? (t.when <= td ? 'today' : 'date') : (t.list === 'anytime' || t.projectId || t.areaId) ? 'anytime' : 'inbox';
   const where = t.completedAt ? 'ログブック' : isInbox(t) ? 'Inbox' : inToday(t, td) ? '今日' : inUpcoming(t, td) ? '予定' : t.list === 'someday' ? 'いつか' : 'いつでも';
   const ks = t.parentId ? [] : kids(t.id).sort(byOrder);
-  const b = `<textarea class="dtitle" data-tf="title" rows="1" placeholder="タイトル">${esc(t.title)}</textarea>
+  const b = `<div class="fld"><span class="lb">タイトル</span><textarea class="dnotes" style="min-height:0" data-tf="title" rows="1" placeholder="タイトル">${esc(t.title)}</textarea></div>
   <div class="fld"><textarea class="dnotes" data-tf="notes" rows="2" placeholder="メモ">${esc(t.notes)}</textarea></div>
   <div class="fld"><span class="lb">いつやる</span><div class="chips">
     <button type="button" class="chip${sched === 'today' ? ' on' : ''}" data-a="sched" data-v="today">今日</button>
