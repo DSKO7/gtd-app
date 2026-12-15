@@ -48,13 +48,13 @@ main{overflow:hidden;position:relative}
 /* filter bar */
 .fbar{display:flex;gap:8px;overflow-x:auto;padding:12px 0 4px;margin:0 calc(-1 * var(--m));padding-inline:var(--m);scrollbar-width:none}
 .fbar::-webkit-scrollbar{display:none}
-.fc{flex:none;min-height:36px;padding:0 12px;border:1px solid var(--ln);font-size:14px;color:var(--i2);display:flex;align-items:center;gap:6px;white-space:nowrap;background:none}
+.fc{flex:none;min-height:44px;padding:0 12px;border:1px solid var(--ln);font-size:14px;color:var(--i2);display:flex;align-items:center;gap:6px;white-space:nowrap;background:none}
 .fc i,.lab i{width:8px;height:8px;display:inline-block;flex:none}
 .fc.on{border-color:var(--ink);color:var(--ink)}
 .fc.pj{font-style:normal}
 .slabels{display:flex;gap:8px;overflow-x:auto;padding:8px 0 0}
 .lab{display:inline-flex;align-items:center;gap:5px;color:var(--i2)}
-.mt .pjl{color:var(--i2);text-decoration:underline;text-decoration-color:var(--ln);text-underline-offset:3px;font-size:inherit;line-height:inherit;padding:0}
+.mt .pjl{color:var(--i2);text-decoration:underline;text-decoration-color:var(--ln);text-underline-offset:3px;font-size:inherit;line-height:inherit;padding:13px 8px;margin:-13px -8px;position:relative}
 .sec.any{width:100%;text-align:left;margin-top:16px;color:var(--i2);border-top:1px solid var(--ln);min-height:44px;align-items:center;padding-top:12px}
 .prog{height:4px;background:var(--ln);margin-top:16px}.prog span{display:block;height:100%;background:var(--ink)}
 .pick{display:flex;align-items:center;gap:12px;min-height:48px;border-bottom:1px solid var(--ln);padding:8px 0}
@@ -67,7 +67,7 @@ main{overflow:hidden;position:relative}
 /* list */
 .sec{font-size:13px;line-height:16px;color:var(--i2);padding:20px 0 6px;display:flex;justify-content:space-between;font-weight:500;border-bottom:1px solid var(--ln)}
 .sec.r{color:var(--ac)}
-.row{display:grid;grid-template-columns:24px minmax(0,1fr) auto;gap:10px;align-items:start;padding:10px 0;border-bottom:1px solid var(--ln);min-height:44px;transition:opacity .3s}
+.row{cursor:pointer;display:grid;grid-template-columns:24px minmax(0,1fr) auto;gap:10px;align-items:start;padding:10px 0;border-bottom:1px solid var(--ln);min-height:44px;transition:opacity .3s}
 .row.ch{padding-left:34px}
 .row.gone{opacity:.25}
 .cb{width:44px;height:44px;margin:-10px -10px -10px -10px;display:grid;place-items:center}

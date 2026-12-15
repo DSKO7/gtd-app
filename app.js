@@ -1,7 +1,7 @@
 /* GTD — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -500,13 +500,19 @@ function promoteToProject(t) { // 子タスクを持つタスク → プロジ�
   if (!confirm(`「${t.title}」をプロジェクトにします。子タスク${kids(t.id).length}件はプロジェクトのタスクになり、Inbox で「いつ」を決められるようになります。`)) return;
   const p = newProject({ title: t.title, notes: t.notes, deadline: t.deadline, leadDays: t.leadDays, labelId: t.labelId });
   saveProject(p);
+  const ksIds = kids(t.id).map(k => k.id);
   kids(t.id).forEach(k => { k.parentId = null; k.projectId = p.id; k.list = 'inbox'; k.when = null; k.deadline = null; saveTask(k); });
   t.deletedAt = now(); saveTask(t);
   nav.stack[nav.stack.length - 1] = { v: 'project', id: p.id }; render('r');
-  toast('プロジェクトにしました');
+  toast('プロジェクトにしました', () => {
+    ksIds.forEach(i => { const k = S.tasks.get(i); k.parentId = t.id; k.projectId = null; saveTask(k); });
+    t.deletedAt = null; saveTask(t); p.deletedAt = now(); saveProject(p);
+    if (cur().v === 'project' && cur().id === p.id) { nav.stack[nav.stack.length - 1] = { v: 'task', id: t.id }; render('l'); } else render();
+  });
 }
 
 document.addEventListener('click', async e => {
+  if (!e.target.closest('[data-a]')) { const r = e.target.closest('.row[data-id]'); if (r && !e.target.closest('input,select,textarea,label')) { go('task', r.dataset.id); return; } }
   const el = e.target.closest('[data-a]'); if (!el || el.tagName === 'SELECT' || el.tagName === 'INPUT' || el.tagName === 'LABEL') return;
   const a = el.dataset.a, id = el.dataset.id, c = cur();
   if (el.closest('.mt') && a === 'proj') e.stopPropagation();
@@ -545,8 +551,7 @@ document.addEventListener('click', async e => {
       back(); toast('プロジェクトを完了しました', () => { all.forEach(t => { t.completedAt = null; saveTask(t); }); p.completedAt = null; saveProject(p); render(); }); break; }
     case 'reopenproj': { const p = S.projects.get(id); p.completedAt = null; await saveProject(p); render(); toast('プロジェクトを再開しました'); break; }
     case 'delproj': { const p = S.projects.get(c.id); const ts = tops().filter(t => t.projectId === p.id);
-      const keep = confirm(`プロジェクト「${p.title}」を削除します。\n中のタスク${ts.length}件は残しますか？\n\nOK：タスクは残す（プロジェクトの印だけ外す）\nキャンセル：プロジェクトの削除をやめる`);
-      if (!keep) break;
+      if (!confirm(`プロジェクト「${p.title}」を削除しますか？（中のタスク${ts.length}件は残ります）`)) break;
       const d = now(); p.deletedAt = d; await saveProject(p); ts.forEach(t => { t.projectId = null; saveTask(t); });
       if (S.meta.filter?.id === p.id) { S.meta.filter = null; saveMeta(); }
       back(); toast('削除しました', () => { p.deletedAt = null; saveProject(p); ts.forEach(t => { t.projectId = p.id; saveTask(t); }); render(); }); break; }
@@ -557,9 +562,14 @@ document.addEventListener('click', async e => {
       if (v === 'anytime') { t.when = null; t.list = 'anytime'; }
       if (v === 'someday') { t.when = null; t.list = 'someday'; }
       if (v === 'inbox') { t.when = null; t.list = 'inbox'; }
+      const prevRep = t.repeat;
       if (t.repeat && v !== 'today') t.repeat = null;
-      await saveTask(t); render(); toast({ today: '今日に入れました', anytime: '「いつでも」に入れました（今日の下段）', someday: '「いつか」に入れました', inbox: 'Inbox に戻しました' }[v]); break; }
-    case 'whenclr': { const t = S.tasks.get(c.id); t.when = null; t.repeat = null; await saveTask(t); render(); break; }
+      await saveTask(t); render();
+      const msg = { today: '今日に入れました', anytime: '「いつでも」に入れました（今日の下段）', someday: '「いつか」に入れました', inbox: 'Inbox に戻しました' }[v];
+      if (prevRep && !t.repeat) toast(msg + '・繰り返しを外しました', () => { t.repeat = prevRep; fixRepeatWhen(t); saveTask(t); render(); });
+      else toast(msg); break; }
+    case 'whenclr': { const t = S.tasks.get(c.id); const pw = t.when, pr = t.repeat; t.when = null; t.repeat = null; await saveTask(t); render();
+      if (pr) toast('日付と繰り返しを外しました', () => { t.when = pw; t.repeat = pr; saveTask(t); render(); }); break; }
     case 'tdeadlineclr': { const t = S.tasks.get(c.id); t.deadline = null; await saveTask(t); render(); break; }
     case 'deltask': delTask(c.id); break;
     case 'skiptask': skipTask(c.id); break;
@@ -661,8 +671,11 @@ let sheetCtx = {}, sheetRec = null, sheetClip = null, sheetCount = 0;
 const DRAFT = 'gtd-draft';
 let afterRec = null; // run once the recorder has finished writing the clip
 function openSheet(ctx = {}, label = 'Inbox に追加', mode = 'text') {
+  const f = S.meta.filter; // a task added while filtering gets the filter's label/project, so it stays visible
+  if (f && !ctx.projectId && !ctx.labelId) ctx = { ...ctx, ...(f.kind === 'label' ? { labelId: f.id } : { projectId: f.id }) };
+  if (f && f.kind === 'project' && label === 'Inbox に追加') label = `Inbox に追加（${S.projects.get(f.id)?.title || ''}）`;
   sheetCtx = ctx; sheetCount = 0; const l = $('#sdest'); clearTimeout(l._t); l.textContent = label; l.dataset.base = label; l.style.color = '';
-  const inbox = !ctx.projectId; // the draft belongs to plain Inbox capture only
+  const inbox = !ctx.projectId || (f && f.kind === 'project'); // the draft belongs to Inbox capture
   const d = inbox ? JSON.parse(localStorage.getItem(DRAFT) || '{}') : {};
   $('#stitle').value = d.title || ''; $('#snotes').value = d.notes || ''; autosize($('#snotes'));
   resetRecUI(); sheetClip = null; $('#sclip').hidden = true; sheetLabels();
@@ -714,6 +727,7 @@ async function sheetToggleRec() {
 }
 $('#sheet').addEventListener('submit', e => {
   e.preventDefault();
+  if (stt) { stt.onresult = null; stt.abort(); }
   $('#stitle').focus(); // synchronously, inside the tap, so iOS keeps the keyboard up
   if (sheetRec?.on) { afterRec = () => saveFromSheet(); sheetRec.stop(); return; }
   saveFromSheet();
@@ -732,9 +746,9 @@ function sttToggle() {
   if (sheetRec?.on) { toast('録音中は使えません'); return; }
   const el = $('#stitle'), before = el.value ? el.value + ' ' : '';
   stt = new SR(); stt.lang = 'ja-JP'; stt.interimResults = true; stt.continuous = false;
-  stt.onresult = e => { let txt = ''; for (const r of e.results) txt += r[0].transcript; el.value = before + txt; };
+  const me = stt; stt.onresult = e => { if (stt !== me) return; let txt = ''; for (const r of e.results) txt += r[0].transcript; el.value = before + txt; };
   stt.onerror = e => { const m = { 'not-allowed': 'マイクか音声認識が許可されていません（設定 → このアプリ／Safari）', 'service-not-allowed': '音声認識を使えません。設定 → 一般 → キーボード →「音声入力」をオンにしてください', 'no-speech': '声が聞き取れませんでした', 'network': '音声認識にはネット接続が必要です' }[e.error] || '音声認識エラー：' + e.error; toast(m); };
-  stt.onend = () => { stt = null; b.classList.remove('on'); b.firstElementChild.textContent = '話して入力'; };
+  stt.onend = () => { if (stt !== me && stt) return; stt = null; b.classList.remove('on'); b.firstElementChild.textContent = '話して入力'; };
   try { stt.start(); b.classList.add('on'); b.firstElementChild.textContent = '聞いています…'; } catch (e) { stt = null; toast('開始できませんでした：' + e.message); }
 }
 $('#sstt').addEventListener('click', sttToggle);
@@ -878,7 +892,7 @@ function applyLayout() { document.documentElement.classList.toggle('flush', !!S.
 async function loadAll() {
   const [ts, ps, ls, ms] = await Promise.all(['tasks', 'projects', 'labels', 'meta'].map(getAll));
   S.tasks = new Map(ts.map(x => [x.id, x])); S.projects = new Map(ps.map(x => [x.id, x])); S.labels = new Map(ls.map(x => [x.id, x]));
-  const m = ms.find(x => x.id === 'settings'); if (m) S.meta = { collapsed: {}, schema: 1, ...m };
+  const m = ms.find(x => x.id === 'settings'); if (m) S.meta = { collapsed: {}, schema: 1, ...m }; else S.meta.schema = 1; // no settings yet: may be v0.1 data
 }
 // v0.1 → v0.2: エリア → ラベル; where a task sat stays the same; subtasks lose dates
 async function migrate() {
