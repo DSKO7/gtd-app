@@ -1,7 +1,7 @@
 /* GTD v0.1 — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.1.0';
+const VERSION = '0.1.1';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -18,6 +18,7 @@ const ymd = s => { const [y, m, d] = s.split('-').map(Number); return [y, m - 1,
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
 const md = s => { const d = parseD(s); return `${d.getMonth() + 1}/${d.getDate()}`; };
 const mdw = s => { const d = parseD(s); return `${d.getMonth() + 1}/${d.getDate()} ${WD[d.getDay()]}`; };
+const ime = e => e.isComposing || e.keyCode === 229; // Safari fires Enter after IME commit (WebKit 165004)
 const LEADS = [[3, '3日前'], [7, '1週間前'], [14, '2週間前'], [30, '1ヶ月前']];
 const leadLabel = n => (LEADS.find(l => l[0] === n) || [0, `${n}日前`])[1];
 
@@ -140,7 +141,7 @@ function row(t, td, o = {}) {
   if (o.ctx && par) meta.push(`<span>↳ ${esc(par.title)}</span>`);
   if (o.ctx && p && !par) meta.push(`<span>${esc(p.title)}</span>`);
   if (o.ctx && !p && t.areaId && !par) meta.push(`<span>${esc(S.areas.get(t.areaId)?.title || '')}</span>`);
-  if (ks.length) meta.push(`<span class="tg" data-a="fold" data-id="${t.id}">子タスク ${kd}/${ks.length} ${o.nest ? (S.meta.collapsed[t.id] ? '▸' : '▾') : ''}</span>`);
+  if (ks.length) meta.push(o.nest ? `<span class="tg" data-a="fold" data-id="${t.id}">子タスク ${kd}/${ks.length} ${S.meta.collapsed[t.id] ? '▸' : '▾'}</span>` : `<span>子タスク ${kd}/${ks.length}</span>`);
   if (o.when && t.when && t.when > td) meta.push(`<span>${md(t.when)}に開始</span>`);
   if (t.notes) meta.push('<span>メモ</span>');
   if (t.audioId) meta.push('<span>● 録音</span>');
@@ -225,8 +226,9 @@ function vList(id, td) {
     l = T().filter(t => active(t) && isAnytime(t, td));
     const groups = new Map();
     for (const t of l) { const k = t.projectId ? 'p' + t.projectId : t.areaId ? 'a' + t.areaId : ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(t); }
-    b = [...groups.entries()].sort((x, y) => x[0].localeCompare(y[0])).map(([k, ts]) => {
-      const name = k === '' ? 'どこにも属さない' : k[0] === 'p' ? S.projects.get(k.slice(1))?.title : S.areas.get(k.slice(1))?.title;
+    const gname = k => k === '' ? 'どこにも属さない' : (k[0] === 'p' ? S.projects.get(k.slice(1))?.title : S.areas.get(k.slice(1))?.title) || '';
+    b = [...groups.entries()].sort((x, y) => (x[0] === '' ? -1 : y[0] === '' ? 1 : gname(x[0]).localeCompare(gname(y[0]), 'ja'))).map(([k, ts]) => {
+      const name = gname(k);
       return `<div class="sec"><span>${esc(name)}</span><span>${ts.length}</span></div>` + nested(ts.sort(byOrder), td);
     }).join('');
   } else if (id === 'someday') {
@@ -319,14 +321,14 @@ function vTask(id, td) {
   <div class="subin"><input type="text" id="subadd" placeholder="＋ 子タスクを追加" enterkeyhint="done"></div>`}
   <p class="pathline">いまの場所：${where}${t.completedAt ? '' : ''}</p>
   <div class="btns"><button type="button" class="btn${t.completedAt ? '' : ' pri'}" data-a="check" data-id="${t.id}">${t.completedAt ? '未完了に戻す' : '完了にする'}</button><button type="button" class="btn dan" data-a="deltask">削除</button></div>`;
-  return { sub: t.parentId ? '子タスク' : 'タスク', title: where, body: b, after: v => { v.querySelectorAll('textarea').forEach(autosize); loadAudio(t); } };
+  return { sub: (t.parentId ? '子タスク · ' : '') + where, title: t.title || '（無題）', small: true, body: b, after: v => { v.querySelectorAll('textarea').forEach(autosize); loadAudio(t); } };
 }
 function autosize(el) { if (!el) return; el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; }
 
 /* ---------- actions ---------- */
 let undoFn = null, toastTimer;
-function toast(msg, undo) {
-  $('#toastt').textContent = msg; $('#toastu').hidden = !undo; undoFn = undo || null;
+function toast(msg, undo, label = '元に戻す') {
+  $('#toastt').textContent = msg; $('#toastu').hidden = !undo; $('#toastu').textContent = label; undoFn = undo || null;
   $('#toast').classList.add('on'); clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { $('#toast').classList.remove('on'); undoFn = null; }, undo ? 5000 : 2200);
 }
@@ -403,7 +405,7 @@ document.addEventListener('click', async e => {
     case 'addtoarea': openSheet({ areaId: id, list: 'anytime' }, S.areas.get(id).title + ' に追加'); break;
     case 'pdeadlineclr': { const p = S.projects.get(c.id); p.deadline = null; await saveProject(p); render(); break; }
     case 'sched': { const t = S.tasks.get(c.id); const v = el.dataset.v;
-      if (v === 'today') { t.when = today(); if (t.list !== 'anytime') t.list = 'anytime'; }
+      if (v === 'today') { t.when = today(); if (t.list === 'someday') t.list = 'anytime'; }
       if (v === 'anytime') { t.when = null; t.list = 'anytime'; }
       if (v === 'someday') { t.when = null; t.list = 'someday'; }
       if (v === 'inbox') { t.when = null; t.list = 'inbox'; t.projectId = null; t.areaId = null; kids(t.id).forEach(k => { k.projectId = null; k.areaId = null; saveTask(k); }); }
@@ -419,7 +421,7 @@ document.addEventListener('click', async e => {
 });
 document.addEventListener('change', async e => {
   const el = e.target; const a = el.dataset.a; if (!a) return; const c = cur();
-  if (a === 'when') { const t = S.tasks.get(c.id); t.when = el.value || null; if (t.when && t.list !== 'someday') t.list = 'anytime'; if (t.when && t.list === 'someday') t.list = 'anytime'; await saveTask(t); render(); }
+  if (a === 'when') { const t = S.tasks.get(c.id); t.when = el.value || null; if (t.when && t.list === 'someday') t.list = 'anytime'; await saveTask(t); render(); }
   if (a === 'tdeadline' || a === 'pdeadline') { const x = a[0] === 't' ? S.tasks.get(c.id) : S.projects.get(c.id); x.deadline = el.value || null; await (a[0] === 't' ? saveTask(x) : saveProject(x)); render(); }
   if (a === 'tlead' || a === 'plead') {
     const x = a[0] === 't' ? S.tasks.get(c.id) : S.projects.get(c.id);
@@ -441,12 +443,12 @@ document.addEventListener('change', async e => {
 let typeTimer;
 document.addEventListener('input', e => {
   const el = e.target;
-  if (el.dataset.tf) { autosize(el); const t = S.tasks.get(cur().id); t[el.dataset.tf] = el.value; clearTimeout(typeTimer); typeTimer = setTimeout(() => saveTask(t), 300); }
+  if (el.dataset.tf) { autosize(el); const t = S.tasks.get(cur().id); t[el.dataset.tf] = el.value; if (el.dataset.tf === 'title') $('#hdr .h1').textContent = el.value || '（無題）'; clearTimeout(typeTimer); typeTimer = setTimeout(() => saveTask(t), 300); }
   if (el.dataset.pf) { autosize(el); const p = S.projects.get(cur().id); p.notes = el.value; clearTimeout(typeTimer); typeTimer = setTimeout(() => saveProject(p), 300); }
 });
 document.addEventListener('keydown', e => {
-  if (e.target.dataset?.tf === 'title' && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); e.target.blur(); }
-  if (e.target.id === 'subadd' && e.key === 'Enter' && !e.isComposing) {
+  if (e.target.dataset?.tf === 'title' && e.key === 'Enter' && !ime(e)) { e.preventDefault(); e.target.blur(); }
+  if (e.target.id === 'subadd' && e.key === 'Enter' && !ime(e)) {
     e.preventDefault(); const v = e.target.value.trim(); if (!v) return;
     const p = S.tasks.get(cur().id);
     saveTask(newTask({ title: v, parentId: p.id, projectId: p.projectId, areaId: p.areaId, list: 'anytime', order: Date.now() }));
@@ -498,30 +500,32 @@ async function startDetailRec(taskId) {
 /* ---------- capture sheet ---------- */
 let sheetCtx = {}, sheetRec = null, sheetClip = null, sheetCount = 0;
 const DRAFT = 'gtd-draft';
+let afterRec = null; // run once the recorder has finished writing the clip
 function openSheet(ctx = {}, label = 'Inbox に追加', mode = 'text') {
   sheetCtx = ctx; sheetCount = 0; const l = $('#sdest'); clearTimeout(l._t); l.textContent = label; l.dataset.base = label; l.style.color = '';
-  const d = JSON.parse(localStorage.getItem(DRAFT) || '{}');
+  const inbox = !Object.keys(ctx).length; // the draft belongs to Inbox capture only
+  const d = inbox ? JSON.parse(localStorage.getItem(DRAFT) || '{}') : {};
   $('#stitle').value = d.title || ''; $('#snotes').value = d.notes || ''; autosize($('#snotes'));
+  resetRecUI(); sheetClip = null; $('#sclip').hidden = true;
   $('#sheetwrap').hidden = false; $('#sheet').style.transform = '';
   if (mode === 'voice') sheetToggleRec(); else $('#stitle').focus();
   fitSheet();
 }
+function resetRecUI() { $('#srec').classList.remove('on'); $('#srect').textContent = '録音'; }
 function closeSheet() {
-  if (sheetRec?.on) { sheetRec.onStop = clip => { sheetClip = clip; finishClose(); }; sheetRec.stop(); return; }
+  if (sheetRec?.on) { afterRec = finishClose; sheetRec.stop(); $('#sheetwrap').hidden = true; return; }
   finishClose();
 }
 function finishClose() {
-  localStorage.setItem(DRAFT, JSON.stringify({ title: $('#stitle').value, notes: $('#snotes').value }));
-  if (sheetClip) { // don't lose a recording: save it as a task
-    saveFromSheet(true);
-  }
+  if (!Object.keys(sheetCtx).length) localStorage.setItem(DRAFT, JSON.stringify({ title: $('#stitle').value, notes: $('#snotes').value }));
+  if (sheetClip) saveFromSheet(true); // don't lose a recording: save it as a task
   document.activeElement?.blur(); $('#sheetwrap').hidden = true;
 }
 async function saveFromSheet(closing) {
   let title = $('#stitle').value.trim(); const notes = $('#snotes').value.trim();
   if (!title && !notes && !sheetClip) return false;
   const clip = sheetClip; sheetClip = null; $('#sclip').hidden = true; $('#stitle').value = ''; $('#snotes').value = ''; autosize($('#snotes'));
-  localStorage.removeItem(DRAFT);
+  if (!Object.keys(sheetCtx).length) localStorage.removeItem(DRAFT);
   let audioId = null;
   if (clip) { audioId = await storeAudio(clip); if (!title) { const d = new Date(); title = `音声メモ ${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`; } }
   if (!title) title = notes.split('\n')[0].slice(0, 40);
@@ -533,17 +537,23 @@ async function saveFromSheet(closing) {
   return true;
 }
 async function sheetToggleRec() {
-  const b = $('#srec');
   if (sheetRec?.on) { sheetRec.stop(); return; }
   sheetRec = new Recorder(s => { $('#srect').textContent = '停止 ' + fmtDur(s); },
-    clip => { sheetClip = clip; sheetRec = null; b.classList.remove('on'); $('#srect').textContent = '録音';
+    clip => { sheetClip = clip; sheetRec = null; resetRecUI();
       $('#sclip').innerHTML = `● ${fmtDur(clip.duration)} <button type="button" class="x" id="sclipx" aria-label="録音を消す">×</button>`; $('#sclip').hidden = false;
-      $('#sclipx').onclick = () => { sheetClip = null; $('#sclip').hidden = true; }; });
-  if (await sheetRec.start()) { b.classList.add('on'); $('#srect').textContent = '停止 0:00'; } else sheetRec = null;
+      $('#sclipx').onclick = () => { sheetClip = null; $('#sclip').hidden = true; };
+      const f = afterRec; afterRec = null; f && f(); });
+  if (await sheetRec.start()) { $('#srec').classList.add('on'); $('#srect').textContent = '停止 0:00'; } else sheetRec = null;
 }
-$('#sheet').addEventListener('submit', async e => { e.preventDefault(); if (sheetRec?.on) { sheetRec.onStop = async clip => { sheetClip = clip; sheetRec = null; $('#srec').classList.remove('on'); $('#srect').textContent = '録音'; await saveFromSheet(); }; sheetRec.stop(); return; }
-  await saveFromSheet(); $('#stitle').focus(); });
-$('#stitle').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $('#sheet').requestSubmit(); } });
+$('#sheet').addEventListener('submit', e => {
+  e.preventDefault();
+  $('#stitle').focus(); // synchronously, inside the tap, so iOS keeps the keyboard up
+  if (sheetRec?.on) { afterRec = () => saveFromSheet(); sheetRec.stop(); return; }
+  saveFromSheet();
+});
+// keep focus in the title field when tapping 保存 / 録音
+['#ssave', '#srec'].forEach(sel => { $(sel).addEventListener('pointerdown', e => e.preventDefault()); $(sel).addEventListener('mousedown', e => e.preventDefault()); });
+$('#stitle').addEventListener('keydown', e => { if (e.key === 'Enter' && !ime(e)) { e.preventDefault(); $('#sheet').requestSubmit(); } });
 $('#snotes').addEventListener('input', e => autosize(e.target));
 $('#srec').addEventListener('click', sheetToggleRec);
 $('#sclose').addEventListener('click', closeSheet);
@@ -616,9 +626,17 @@ async function exportData(withAudio) {
   if (withAudio) for (const a of await getAll('audio')) data.audio.push({ ...a, blob: undefined, dataURL: await b64(a.blob) });
   const d = new Date(); const name = `gtd-backup-${dstr(d)}${withAudio ? '-full' : ''}.json`;
   const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
+  await deliver(file, name);
+}
+async function deliver(file, name, retried) {
   let ok = false;
   if (navigator.canShare?.({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: name }); ok = true; } catch (e) { if (e.name === 'AbortError') return; }
+    try { await navigator.share({ files: [file], title: name }); ok = true; }
+    catch (e) {
+      if (e.name === 'AbortError') return;
+      // preparing the audio took too long and iOS dropped the tap: ask for one more tap
+      if (e.name === 'NotAllowedError' && !retried) { toast('書き出しの準備ができました', () => deliver(file, name, true), '保存する'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').classList.remove('on'), 15000); return; }
+    }
   }
   if (!ok) { const u = URL.createObjectURL(file); const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 5000); }
   S.meta.lastExport = now(); await saveMeta(); render(); toast('書き出しました');
