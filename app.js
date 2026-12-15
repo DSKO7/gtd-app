@@ -1,7 +1,7 @@
 /* GTD — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.2.4';
+const VERSION = '0.2.5';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -434,7 +434,11 @@ function vLabel(id) {
   const warn = nearRose(l.color);
   const b = `<div class="fld"><span class="lb">名前</span><input class="dnotes" data-lf="title" value="${esc(l.title)}" style="min-height:44px"></div>
   <div class="fld"><span class="lb">色</span><div class="chips">${PRESETS.map(c => `<button type="button" class="sw${c.toLowerCase() === (l.color || '').toLowerCase() ? ' on' : ''}" data-a="lcolor" data-v="${c}" style="background:${c}" aria-label="${c}"></button>`).join('')}
-    <label class="sw cp" aria-label="好きな色を選ぶ"><input type="color" data-a="lcolorpick" value="${l.color || '#7aa7f0'}">＋</label></div>
+</div>
+    <p class="k" style="margin:14px 0 4px">自由に選ぶ（つまみを左右に動かす）</p>
+    ${(() => { const [h, sa] = hexToHsl(l.color || '#7aa7f0'); return `
+    <label class="rng"><span class="k">色</span><input type="range" min="0" max="359" step="1" value="${Math.round(h)}" data-a="lhue" class="hue"></label>
+    <label class="rng"><span class="k">鮮やかさ</span><input type="range" min="10" max="70" step="1" value="${Math.round(Math.min(sa, .7) * 100)}" data-a="lsat" class="sat" style="--h:${Math.round(h)}"></label>`; })()}
     <p class="k" style="margin:12px 0 4px">表示の見本（暗い背景でも読めるよう、明るさを自動で調整します）</p>
     <div class="row" style="border-top:1px solid var(--ln)"><span class="cb"><i></i></span><div><div class="tt">タスクの例</div><div class="mt">${labelTag(l)}</div></div><span></span></div>
     ${warn ? '<p class="k" style="color:var(--ac);margin-top:8px">この色は期限の印（ローズ）と見分けにくいかもしれません。</p>' : ''}</div>
@@ -597,7 +601,7 @@ document.addEventListener('change', async e => {
   }
   if (a === 'tproj') { const t = S.tasks.get(c.id); let v = el.value; if (v === '__new') { const p = createProject(); v = p ? p.id : t.projectId; } t.projectId = v || null; await saveTask(t); render(); }
   if (a === 'tlabel' || a === 'plabel') { const x = a === 'tlabel' ? S.tasks.get(c.id) : S.projects.get(c.id); let v = el.value; if (v === '__new') { const l = createLabel(); v = l ? l.id : x.labelId; } x.labelId = v || null; await (a === 'tlabel' ? saveTask(x) : saveProject(x)); render(); }
-  if (a === 'lcolorpick') { const l = S.labels.get(c.id); l.color = el.value; await saveLabel(l); render(); }
+  if (a === 'lhue' || a === 'lsat') { await saveLabel(S.labels.get(c.id)); render(); }
   if (a === 'rep' || a === 'repdom') {
     const t = S.tasks.get(c.id); const base = t.when || today(); const d = parseD(base);
     if (a === 'repdom') t.repeat.dom = el.value === 'last' ? 'last' : +el.value;
@@ -617,6 +621,13 @@ document.addEventListener('input', e => {
   if (el.id === 'subadd') $('#subbtn').hidden = !el.value.trim();
   if (el.dataset.tf) { autosize(el); const t = S.tasks.get(cur().id); t[el.dataset.tf] = el.value; if (el.dataset.tf === 'title') $('#hdr .h1').textContent = el.value || '（無題）'; clearTimeout(typeTimer); typeTimer = setTimeout(() => saveTask(t), 300); }
   if (el.dataset.pf) { autosize(el); const p = S.projects.get(cur().id); p.notes = el.value; clearTimeout(typeTimer); typeTimer = setTimeout(() => saveProject(p), 300); }
+  if (el.dataset.a === 'lhue' || el.dataset.a === 'lsat') {
+    const l = S.labels.get(cur().id); const h = +$('[data-a="lhue"]').value, sa = +$('[data-a="lsat"]').value / 100;
+    l.color = hslToHex(h, sa, .62); $('[data-a="lsat"]').style.setProperty('--h', h);
+    document.querySelectorAll('.lab i').forEach(i => i.style.background = showColor(l.color));
+    document.querySelectorAll('.sw.on').forEach(x => x.classList.remove('on'));
+    clearTimeout(typeTimer); typeTimer = setTimeout(() => saveLabel(l), 300);
+  }
   if (el.dataset.lf) { const l = S.labels.get(cur().id); l.title = el.value; $('#hdr .h1').textContent = el.value || 'ラベル'; clearTimeout(typeTimer); typeTimer = setTimeout(() => saveLabel(l), 300); }
 });
 document.addEventListener('keydown', e => {
