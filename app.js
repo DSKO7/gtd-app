@@ -1,7 +1,7 @@
 /* GTD v0.1 — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.1.2';
+const VERSION = '0.1.3';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -43,7 +43,7 @@ const put = (s, v) => tx(s, 'readwrite', st => st.put(v)).catch(e => { console.e
 const getOne = (s, id) => tx(s, 'readonly', st => st.get(id));
 
 /* ---------- state ---------- */
-const S = { tasks: new Map(), projects: new Map(), areas: new Map(), meta: { id: 'settings', defaultLead: 3, lastExport: null, collapsed: {} } };
+const S = { tasks: new Map(), projects: new Map(), areas: new Map(), meta: { id: 'settings', defaultLead: 3, lastExport: null, collapsed: {}, backupPlan: 'monthEnd', backupAudio: false, backupSnooze: null, since: null } };
 const live = x => x && !x.deletedAt;
 const T = () => [...S.tasks.values()].filter(live);
 function saveTask(t) { t.updatedAt = now(); S.tasks.set(t.id, t); return put('tasks', t); }
@@ -94,8 +94,16 @@ function setTab(tab, dir) {
 }
 
 /* ---------- rendering ---------- */
+// save a typed-but-not-entered subtask (on Enter, 追加, leaving the screen or closing the app)
+function flushSub() {
+  const el = $('#subadd'); if (!el) return false; const v = el.value.trim(); if (!v) return false;
+  const p = S.tasks.get(el.dataset.pid); if (!live(p)) return false; el.value = ''; $('#subbtn').hidden = true;
+  saveTask(newTask({ title: v, parentId: p.id, projectId: p.projectId, areaId: p.areaId, list: 'anytime', order: Date.now() }));
+  return true;
+}
 let lastDay = today();
 function render(anim) {
+  flushSub();
   const td = today(); lastDay = td;
   const c = cur(); let h;
   switch (c.v) {
@@ -213,6 +221,9 @@ function vProjects(td) {
   const le = S.meta.lastExport ? new Date(S.meta.lastExport) : null;
   b += `<div class="sec"><span>バックアップ</span><span></span></div>
   <p class="k" style="margin:12px 0 0">最後の書き出し：${le ? `${le.getFullYear()}/${le.getMonth() + 1}/${le.getDate()}` : 'まだありません'}。データはこの iPhone の中だけにあります。週に一度は書き出して「ファイル」に保存してください。</p>
+  <div class="fld"><span class="lb">バックアップのお知らせ（その日を過ぎて開いたときに表示）</span><div class="dline">
+  <select class="sel" data-a="bkplan">${Object.entries(BK_PLANS).map(([k, l]) => `<option value="${k}"${S.meta.backupPlan === k ? ' selected' : ''}>${l}</option>`).join('')}</select>
+  <label class="k" style="display:flex;align-items:center;gap:8px;min-height:44px"><input type="checkbox" data-a="bkaudio"${S.meta.backupAudio ? ' checked' : ''} style="width:20px;height:20px;accent-color:var(--ac)">録音も含める</label></div></div>
   <div class="btns"><button type="button" class="btn" data-a="export">書き出し</button><button type="button" class="btn" data-a="exportfull">録音も含めて書き出し</button><button type="button" class="btn" data-a="import">読み込み</button></div>
   <div class="sec"><span>設定</span><span></span></div>
   <div class="fld"><span class="lb">準備期間の初期値（締切の何日前から印を付けるか）</span>
@@ -318,7 +329,7 @@ function vTask(id, td) {
   <div class="fld"><span class="lb">録音</span><div class="audio" id="daudio">${t.audioId ? '<span class="k">読み込み中…</span>' : `<button type="button" class="rec" data-a="drec"><span class="dot"></span><span>録音</span></button>`}</div></div>
   ${t.parentId ? '' : `<div class="sec"><span>子タスク</span><span>${ks.filter(k => k.completedAt).length}/${ks.length}</span></div>
   ${ks.map(k => row(k, td, { child: true })).join('')}
-  <div class="subin"><input type="text" id="subadd" placeholder="＋ 子タスクを追加" enterkeyhint="done"></div>`}
+  <div class="subin"><input type="text" id="subadd" data-pid="${t.id}" placeholder="＋ 子タスクを追加" enterkeyhint="done"><button type="button" class="lnk" id="subbtn" data-a="subadd" hidden>追加</button></div>`}
   <p class="pathline">いまの場所：${where}${t.completedAt ? '' : ''}</p>
   <div class="btns"><button type="button" class="btn${t.completedAt ? '' : ' pri'}" data-a="check" data-id="${t.id}">${t.completedAt ? '未完了に戻す' : '完了にする'}</button><button type="button" class="btn dan" data-a="deltask">削除</button></div>`;
   return { sub: (t.parentId ? '子タスク · ' : '') + where, title: t.title || '（無題）', small: true, body: b, after: v => { v.querySelectorAll('textarea').forEach(autosize); loadAudio(t); } };
@@ -368,6 +379,7 @@ document.addEventListener('click', async e => {
   const a = el.dataset.a, id = el.dataset.id, c = cur();
   switch (a) {
     case 'back': back(); break;
+    case 'subadd': if (flushSub()) { render(); setTimeout(() => $('#subadd')?.focus(), 0); } break;
     case 'open': go('task', id); break;
     case 'check': toggleDone(id, el.closest('.row')); break;
     case 'fold': e.stopPropagation(); S.meta.collapsed[id] = !S.meta.collapsed[id]; saveMeta(); render(); break;
@@ -438,21 +450,21 @@ document.addEventListener('change', async e => {
   }
   if (a === 'parea') { const p = S.projects.get(c.id); p.areaId = el.value || null; await saveProject(p);
     T().filter(t => t.projectId === p.id).forEach(t => { t.areaId = p.areaId; saveTask(t); }); render(); }
+  if (a === 'bkplan') { S.meta.backupPlan = el.value; S.meta.backupSnooze = null; await saveMeta(); checkBackup(); }
+  if (a === 'bkaudio') { S.meta.backupAudio = el.checked; await saveMeta(); }
   if (a === 'deflead') { if (el.value === 'custom') { const n = askLead(S.meta.defaultLead); if (n !== undefined) S.meta.defaultLead = n; } else S.meta.defaultLead = +el.value; await saveMeta(); render(); }
 });
 let typeTimer;
 document.addEventListener('input', e => {
   const el = e.target;
+  if (el.id === 'subadd') $('#subbtn').hidden = !el.value.trim();
   if (el.dataset.tf) { autosize(el); const t = S.tasks.get(cur().id); t[el.dataset.tf] = el.value; if (el.dataset.tf === 'title') $('#hdr .h1').textContent = el.value || '（無題）'; clearTimeout(typeTimer); typeTimer = setTimeout(() => saveTask(t), 300); }
   if (el.dataset.pf) { autosize(el); const p = S.projects.get(cur().id); p.notes = el.value; clearTimeout(typeTimer); typeTimer = setTimeout(() => saveProject(p), 300); }
 });
 document.addEventListener('keydown', e => {
   if (e.target.dataset?.tf === 'title' && e.key === 'Enter' && !ime(e)) { e.preventDefault(); e.target.blur(); }
   if (e.target.id === 'subadd' && e.key === 'Enter' && !ime(e)) {
-    e.preventDefault(); const v = e.target.value.trim(); if (!v) return;
-    const p = S.tasks.get(cur().id);
-    saveTask(newTask({ title: v, parentId: p.id, projectId: p.projectId, areaId: p.areaId, list: 'anytime', order: Date.now() }));
-    render(); setTimeout(() => $('#subadd')?.focus(), 0);
+    e.preventDefault(); if (flushSub()) { render(); setTimeout(() => $('#subadd')?.focus(), 0); }
   }
 });
 
@@ -639,7 +651,7 @@ async function deliver(file, name, retried) {
     }
   }
   if (!ok) { const u = URL.createObjectURL(file); const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 5000); }
-  S.meta.lastExport = now(); await saveMeta(); render(); toast('書き出しました');
+  S.meta.lastExport = now(); await saveMeta(); render(); checkBackup(); toast('書き出しました');
 }
 $('#importfile').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
@@ -662,20 +674,46 @@ $('#importfile').addEventListener('change', async e => {
   await loadAll(); nav.stack = []; render(); toast('読み込みました' + (keepAudio ? '（録音は今のものを残しました）' : ''));
 });
 
+/* ---------- backup reminder (no notifications: shown when the app is opened after the due day) ---------- */
+const BK_PLANS = { none: 'お知らせしない', weekSun: '毎週日曜', month1: '毎月1日', monthEnd: '毎月末' };
+function lastDue(plan, td) { // most recent due day on or before today
+  const d = parseD(td);
+  if (plan === 'weekSun') { d.setDate(d.getDate() - d.getDay()); return dstr(d); }
+  if (plan === 'month1') return td.slice(0, 8) + '01';
+  if (plan === 'monthEnd') { const e = new Date(d.getFullYear(), d.getMonth() + 1, 0); if (dstr(e) === td) return td; return dstr(new Date(d.getFullYear(), d.getMonth(), 0)); }
+  return null;
+}
+function backupDue() {
+  const td = today(), due = lastDue(S.meta.backupPlan, td);
+  if (!due || (S.meta.since && S.meta.since > due)) return null;
+  if (S.meta.lastExport && dstr(new Date(S.meta.lastExport)) >= due) return null;
+  if (S.meta.backupSnooze && S.meta.backupSnooze >= td) return null;
+  return due;
+}
+function checkBackup() {
+  const due = backupDue(); const bar = $('#bkbar');
+  if (!due) { bar.classList.remove('on'); return; }
+  $('#bkt').textContent = `バックアップの時期です（${BK_PLANS[S.meta.backupPlan].replace('毎', '')} ${md(due)}）`;
+  bar.classList.add('on');
+}
+$('#bksave').addEventListener('click', () => { $('#bkbar').classList.remove('on'); exportData(S.meta.backupAudio); });
+$('#bklater').addEventListener('click', async () => { S.meta.backupSnooze = today(); await saveMeta(); $('#bkbar').classList.remove('on'); toast('明日またお知らせします'); });
+
 /* ---------- boot ---------- */
 async function loadAll() {
   const [ts, ps, as, ms] = await Promise.all(['tasks', 'projects', 'areas', 'meta'].map(getAll));
   S.tasks = new Map(ts.map(x => [x.id, x])); S.projects = new Map(ps.map(x => [x.id, x])); S.areas = new Map(as.map(x => [x.id, x]));
   const m = ms.find(x => x.id === 'settings'); if (m) S.meta = { collapsed: {}, ...m };
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && today() !== lastDay) render(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && flushSub()) render(); if (!document.hidden) { if (today() !== lastDay) render(); checkBackup(); } });
 setInterval(() => { if (!document.hidden && today() !== lastDay) render(); }, 60000);
 
 (async () => {
   try { db = await openDB(); await loadAll(); }
   catch (e) { document.body.innerHTML = '<p style="padding:40px 16px">データを開けませんでした。プライベートブラウズでは使えません。</p>'; return; }
+  if (!S.meta.since) { S.meta.since = today(); saveMeta(); }
   history.replaceState({ d: 0 }, '');
-  render();
+  render(); checkBackup();
   navigator.storage?.persist?.();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js');
 })();

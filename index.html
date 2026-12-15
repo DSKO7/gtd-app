@@ -33,7 +33,7 @@
   <div class="scrim" id="scrim"></div>
   <div class="fo t" data-o="text" aria-label="テキストで入力"><i>Aa</i></div>
   <div class="fo v" data-o="voice" aria-label="音声で入力"><i><svg viewBox="0 0 24 24"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V22h2v-3.1A7 7 0 0 0 19 12Z"/></svg></i></div>
-  <button type="button" class="fab" id="fab" aria-label="タスクを追加（長押しで入力方法を選択）">+</button>
+  <button type="button" class="fab" id="fab" aria-label="タスクを追加（長押しで入力方法を選択）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg></button>
 </div>
 
 <div id="sheetwrap" class="sheetwrap" hidden>
@@ -52,6 +52,7 @@
 </div>
 
 <div id="toast" class="toast" role="status" aria-live="polite"><span id="toastt"></span><button type="button" id="toastu" class="lnk">元に戻す</button></div>
+<div id="bkbar" class="bkbar" role="status"><span id="bkt"></span><span class="bkb"><button type="button" id="bklater" class="lnk">あとで</button><button type="button" id="bksave" class="bksave">保存</button></span></div>
 <input type="file" id="importfile" accept="application/json,.json" hidden>
 <script src="app.js"></script>
 </body>
