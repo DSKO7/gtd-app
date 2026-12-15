@@ -154,7 +154,7 @@ main{overflow:hidden;position:relative}
 .shead{display:flex;justify-content:space-between;align-items:center;margin-top:-8px}
 .stitle{width:100%;background:none;border:0;border-bottom:1px solid var(--ln);outline:none;font-size:20px;line-height:1.5;padding:8px 0;font-weight:500}
 .stitle::placeholder,.snotes::placeholder,.dtitle::placeholder,.dnotes::placeholder{color:var(--i3)}
-.snotes{width:100%;background:none;border:0;outline:none;resize:none;font-size:16px;line-height:1.6;padding:8px 0;display:block}
+.snotes{min-height:calc(2 * 1.6em + 16px);width:100%;background:none;border:0;outline:none;resize:none;font-size:16px;line-height:1.6;padding:8px 0;display:block}
 .sbar{display:flex;align-items:center;gap:10px;padding-top:6px}
 .rec{min-height:44px;display:flex;align-items:center;gap:8px;padding:0 12px 0 10px;border:1px solid var(--ln);background:var(--s2);font-size:15px;font-variant-numeric:tabular-nums}
 .rec .dot{width:12px;height:12px;border-radius:50%;background:var(--ac)}
@@ -162,6 +162,9 @@ main{overflow:hidden;position:relative}
 .rec.on .dot{border-radius:0;animation:bl 1s steps(2) infinite}
 @keyframes bl{50%{opacity:.3}}
 .sbar{flex-wrap:wrap}
+.stthint{margin:12px 0 0;padding:10px 12px;border:1px solid var(--ac);font-size:14px;line-height:1.6;color:var(--ink)}
+.stthint b{color:var(--ac);font-size:16px;margin-right:4px}
+.stthint span{display:block;margin-top:4px;font-size:12px;color:var(--i2)}
 .clip{font-size:13px;color:var(--i2);display:flex;align-items:center;gap:4px}
 .save{margin-left:auto;min-height:44px;padding:0 20px;background:var(--ac);color:var(--on-ac);font-weight:700;font-size:16px}
 

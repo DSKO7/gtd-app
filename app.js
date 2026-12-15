@@ -1,7 +1,7 @@
 /* GTD — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.2.7';
+const VERSION = '0.2.8';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -714,7 +714,7 @@ $('#slabels').addEventListener('pointerdown', e => e.preventDefault()); // keep 
 $('#slabels').addEventListener('click', e => { const b = e.target.closest('[data-sl]'); if (!b) return; sheetCtx = { ...sheetCtx, labelId: sheetCtx.labelId === b.dataset.sl ? null : b.dataset.sl }; sheetLabels(); });
 function resetRecUI() { $('#srec').classList.remove('on'); $('#srect').textContent = '録音'; }
 function closeSheet() {
-  if (typeof stt !== "undefined" && stt) stt.abort();
+  sttHint(false);
   if (sheetRec?.on) { afterRec = finishClose; sheetRec.stop(); $('#sheetwrap').hidden = true; return; }
   finishClose();
 }
@@ -749,7 +749,6 @@ async function sheetToggleRec() {
 }
 $('#sheet').addEventListener('submit', e => {
   e.preventDefault();
-  if (stt) { sttGen++; stt.abort(); stt = null; $('#sstt').classList.remove('on'); $('#sstt').firstElementChild.textContent = '話して入力'; }
   $('#stitle').focus(); // synchronously, inside the tap, so iOS keeps the keyboard up
   if (sheetRec?.on) { afterRec = () => saveFromSheet(); sheetRec.stop(); return; }
   saveFromSheet();
@@ -759,49 +758,23 @@ $('#sheet').addEventListener('submit', e => {
 $('#stitle').addEventListener('keydown', e => { if (e.key === 'Enter' && !ime(e)) { e.preventDefault(); $('#sheet').requestSubmit(); } });
 $('#snotes').addEventListener('input', e => autosize(e.target));
 $('#srec').addEventListener('click', sheetToggleRec);
-/* ---------- 話して入力 (prototype): Web Speech API, free, uses Apple's recognizer ---------- */
-let stt = null;
-// iOS often keeps listening after you stop talking and only hands over the words on stop(),
-// so: tap again to finish, stop by itself 1.5 s after the last words, give up after 8 s with nothing heard
-// Workaround for iOS home-screen apps, where only the first recogniser of a page ever returns words:
-//  1) every attempt gets a brand-new hidden frame (a fresh page) with its own recogniser;
-//  2) if that still hears nothing on a later attempt, offer a quick reload of the app that reopens the sheet as it was.
-let sttTimer = null, sttGen = 0, sttFrame = null, sttUsed = 0;
-function freshSR() {
-  try {
-    sttFrame?.remove(); sttFrame = document.createElement('iframe'); sttFrame.src = 'about:blank'; sttFrame.setAttribute('aria-hidden', 'true');
-    sttFrame.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;border:0'; document.body.appendChild(sttFrame);
-    const w = sttFrame.contentWindow; const SR = w.SpeechRecognition || w.webkitSpeechRecognition; if (SR) return new SR();
-  } catch {}
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition; return SR ? new SR() : null;
+/* ---------- 話して入力: guide to the keyboard's own mic ----------
+   iOS home-screen apps get words from the Web Speech recogniser only once per launch and web code can't reset it,
+   while the keyboard's dictation key works every time, offline-capable and free. So this button opens the title
+   field (keyboard up) and points at that key. */
+let sttHintTimer = null;
+function sttHint(on) {
+  const h = $('#ssttHint'); h.hidden = !on; $('#sstt').classList.toggle('on', on);
+  clearTimeout(sttHintTimer); if (on) sttHintTimer = setTimeout(() => sttHint(false), 10000);
 }
-const RESUME = 'gtd-resume-stt';
-function sttReload() { // keep what is typed, reload, reopen the sheet
-  sessionStorage.setItem(RESUME, JSON.stringify({ title: $('#stitle').value, notes: $('#snotes').value, ctx: sheetCtx, label: $('#sdest').dataset.base }));
-  location.reload();
-}
-function sttResume() {
-  const r = JSON.parse(sessionStorage.getItem(RESUME) || 'null'); if (!r) return; sessionStorage.removeItem(RESUME);
-  openSheet(r.ctx || {}, r.label || 'Inbox に追加'); $('#stitle').value = r.title || ''; $('#snotes').value = r.notes || '';
-  toast('準備できました。「話して入力」を押して話してください');
-}
-function sttToggle() {
-  const b = $('#sstt');
-  if (stt) { clearTimeout(sttTimer); stt.stop(); b.firstElementChild.textContent = '文字にしています…'; return; }
+$('#sstt').addEventListener('pointerdown', e => e.preventDefault()); // keep the keyboard up
+$('#sstt').addEventListener('mousedown', e => e.preventDefault());
+$('#sstt').addEventListener('click', () => {
   if (sheetRec?.on) { toast('録音中は使えません'); return; }
-  const rec = freshSR(); if (!rec) { toast('この端末では「話して入力」を使えません'); return; }
-  const el = $('#stitle'), before = el.value ? el.value + ' ' : '';
-  stt = rec; stt.lang = 'ja-JP'; stt.interimResults = true; stt.continuous = true;
-  const me = ++sttGen, attempt = ++sttUsed; let heard = false;
-  const fail = () => attempt > 1 ? toast('うまく聞き取れませんでした', sttReload, '読み込み直して続ける') : toast('聞き取れませんでした。もう一度押して話してください');
-  const arm = ms => { clearTimeout(sttTimer); sttTimer = setTimeout(() => { if (stt && sttGen === me) { stt.stop(); if (!heard) fail(); } }, ms); };
-  stt.onresult = e => { if (!stt || sttGen !== me) return; let txt = ''; for (const r of e.results) txt += r[0].transcript; el.value = before + txt; heard = true; arm(1500); };
-  stt.onerror = e => { if (e.error === 'aborted' || sttGen !== me) return; const m = { 'not-allowed': 'マイクか音声認識が許可されていません（設定 → このアプリ／Safari）', 'service-not-allowed': '音声認識を使えません。設定 → 一般 → キーボード →「音声入力」をオンにしてください', 'no-speech': '声が聞き取れませんでした', 'network': '音声認識にはネット接続が必要です' }[e.error];
-    if (m) toast(m); else if (attempt > 1) toast('音声認識が止まりました（' + e.error + '）', sttReload, '読み込み直して続ける'); else toast('音声認識エラー：' + e.error); };
-  stt.onend = () => { if (sttGen !== me) return; clearTimeout(sttTimer); stt = null; b.classList.remove('on'); b.firstElementChild.textContent = '話して入力'; };
-  try { stt.start(); arm(8000); b.classList.add('on'); b.firstElementChild.textContent = '聞いています（押して終了）'; } catch (e) { stt = null; toast('開始できませんでした：' + e.message, attempt > 1 ? sttReload : null, '読み込み直して続ける'); }
-}
-$('#sstt').addEventListener('click', sttToggle);
+  const el = $('#stitle'); el.focus(); const n = el.value.length; try { el.setSelectionRange(n, n); } catch {}
+  sttHint($('#ssttHint').hidden);
+});
+$('#stitle').addEventListener('input', () => { if (!$('#ssttHint').hidden) sttHint(false); });
 $('#sclose').addEventListener('click', closeSheet);
 $('#sheetbg').addEventListener('click', closeSheet);
 { // swipe down to close
@@ -985,7 +958,7 @@ setInterval(() => { if (!document.hidden && today() !== lastDay) render(); }, 60
   if (!S.meta.since) { S.meta.since = today(); saveMeta(); }
   rollover(today()); applyLayout();
   history.replaceState({ d: 0 }, '');
-  render(); checkBackup(); sttResume();
+  render(); checkBackup(); sessionStorage.removeItem('gtd-resume-stt');
   navigator.storage?.persist?.();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js');
 })();
