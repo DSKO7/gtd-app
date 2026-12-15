@@ -1,7 +1,7 @@
 /* GTD — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.3.1';
+const VERSION = '0.3.2';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -918,9 +918,10 @@ $('#bklater').addEventListener('click', async () => { S.meta.backupSnooze = toda
 /* ---------- layout ---------- */
 function safeBottom() { const p = document.createElement('div'); p.style.cssText = 'position:fixed;bottom:0;height:env(safe-area-inset-bottom,0px);visibility:hidden'; document.body.appendChild(p); const h = p.offsetHeight; p.remove(); return h; }
 function hasHomeBar() { return safeBottom() > 0; }
+function lvh() { const p = document.createElement('div'); p.style.cssText = 'position:fixed;top:0;height:100lvh;visibility:hidden'; document.body.appendChild(p); const h = p.offsetHeight; p.remove(); return h; }
 function screenInfo() { // shown in settings so a gap under the footer can be measured on the device
   const a = $('#app').getBoundingClientRect(), t = $('#tabs').getBoundingClientRect();
-  return `画面 ${screen.width}×${screen.height} / 表示 ${innerWidth}×${innerHeight} / 下の安全領域 ${safeBottom()} / フッター ${Math.round(t.top)}–${Math.round(t.bottom)} / 全体 ${Math.round(a.bottom)}`;
+  return `画面 ${screen.width}×${screen.height} / 表示 ${innerWidth}×${innerHeight} / 下の安全領域 ${safeBottom()} / フッター ${Math.round(t.top)}–${Math.round(t.bottom)} / 全体 ${Math.round(a.bottom)} / lvh ${lvh()}`;
 }
 function applyLayout() { document.documentElement.classList.toggle('flush', !!S.meta.footerFlush); }
 
