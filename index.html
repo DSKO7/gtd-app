@@ -25,7 +25,8 @@
     <button type="button" data-tab="inbox">Inbox<span class="tn" id="tn-inbox"></span></button>
     <button type="button" data-tab="today">今日</button>
     <button type="button" data-tab="upcoming">予定</button>
-    <button type="button" data-tab="projects">プロジェクト</button>
+    <button type="button" data-tab="someday">いつか</button>
+    <button type="button" data-tab="done">完了</button>
   </nav>
 </div>
 
@@ -42,6 +43,7 @@
     <div class="grip" id="grip"><span></span></div>
     <div class="shead"><span id="sdest" class="k">Inbox に追加</span><button type="button" class="lnk" id="sclose">閉じる</button></div>
     <input id="stitle" class="stitle" type="text" placeholder="新しいタスク" enterkeyhint="done" autocomplete="off">
+    <div id="slabels" class="slabels" hidden></div>
     <textarea id="snotes" class="snotes" rows="2" placeholder="メモ"></textarea>
     <div class="sbar">
       <button type="button" class="rec" id="srec" aria-label="録音"><span class="dot"></span><span id="srect">録音</span></button>

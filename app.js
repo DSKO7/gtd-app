@@ -1,7 +1,7 @@
-/* GTD v0.1 — local-only PWA (IndexedDB). No build step. */
+/* GTD — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.1.5';
+const VERSION = '0.2.0';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -23,7 +23,7 @@ const LEADS = [[3, '3日前'], [7, '1週間前'], [14, '2週間前'], [30, '1ヶ
 const leadLabel = n => (LEADS.find(l => l[0] === n) || [0, `${n}日前`])[1];
 
 /* ---------- IndexedDB ---------- */
-const DB_NAME = 'gtd', DB_VER = 1, STORES = ['tasks', 'projects', 'areas', 'audio', 'meta'];
+const DB_NAME = 'gtd', DB_VER = 2, STORES = ['tasks', 'projects', 'areas', 'labels', 'audio', 'meta'];
 let db;
 function openDB() {
   return new Promise((res, rej) => {
@@ -42,20 +42,49 @@ const getAll = s => tx(s, 'readonly', st => st.getAll());
 const put = (s, v) => tx(s, 'readwrite', st => st.put(v)).catch(e => { console.error(e); toast('保存に失敗しました'); });
 const getOne = (s, id) => tx(s, 'readonly', st => st.get(id));
 
-/* ---------- state ---------- */
-const S = { tasks: new Map(), projects: new Map(), areas: new Map(), meta: { id: 'settings', defaultLead: 3, lastExport: null, collapsed: {}, backupPlan: 'monthEnd', backupAudio: false, backupSnooze: null, since: null } };
+/* ---------- state ----------
+   Task: which list it is in is decided by "いつ" only (when + list), never by project or label.
+   list: 'inbox' (いつ未定) | 'anytime' (いつでも) | 'someday' (いつか); when: date → 今日/予定 */
+const S = { tasks: new Map(), projects: new Map(), labels: new Map(),
+  meta: { id: 'settings', schema: 2, defaultLead: 3, lastExport: null, collapsed: {}, backupPlan: 'monthEnd', backupAudio: false, backupSnooze: null, since: null, filter: null, anyOpen: false } };
 const live = x => x && !x.deletedAt;
 const T = () => [...S.tasks.values()].filter(live);
 function saveTask(t) { t.updatedAt = now(); S.tasks.set(t.id, t); return put('tasks', t); }
 function saveProject(p) { p.updatedAt = now(); S.projects.set(p.id, p); return put('projects', p); }
-function saveArea(a) { a.updatedAt = now(); S.areas.set(a.id, a); return put('areas', a); }
+function saveLabel(l) { l.updatedAt = now(); S.labels.set(l.id, l); return put('labels', l); }
 function saveMeta() { return put('meta', S.meta); }
-
 function newTask(f = {}) {
-  const t = { id: uid(), title: '', notes: '', when: null, deadline: null, leadDays: null, list: 'inbox', areaId: null, projectId: null, parentId: null,
-    audioId: null, completedAt: null, createdAt: now(), updatedAt: now(), deletedAt: null, order: Date.now(), ...f };
-  return t;
+  return { id: uid(), title: '', notes: '', when: null, deadline: null, leadDays: null, list: 'inbox', labelId: null, projectId: null, parentId: null,
+    audioId: null, repeat: null, completedAt: null, createdAt: now(), updatedAt: now(), deletedAt: null, order: Date.now(), ...f };
 }
+function newProject(f = {}) {
+  return { id: uid(), title: '', notes: '', labelId: null, deadline: null, leadDays: null, completedAt: null, order: Date.now(), createdAt: now(), updatedAt: now(), deletedAt: null, ...f };
+}
+
+/* ---------- label colours: store what the user picked, show a version that is readable on the dark background ---------- */
+const PRESETS = ['#7AA7F0', '#5EC2C6', '#7CC495', '#D9C36A', '#A99AE8', '#C8A888'];
+function hexToHsl(h) {
+  let r = parseInt(h.slice(1, 3), 16) / 255, g = parseInt(h.slice(3, 5), 16) / 255, b = parseInt(h.slice(5, 7), 16) / 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b); let hh = 0, s = 0; const l = (mx + mn) / 2;
+  if (mx !== mn) { const d = mx - mn; s = l > .5 ? d / (2 - mx - mn) : d / (mx + mn);
+    hh = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; hh *= 60; }
+  return [hh, s, l];
+}
+function hslToHex(h, s, l) {
+  const f = n => { const k = (n + h / 30) % 12, a = s * Math.min(l, 1 - l); const c = l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); return Math.round(c * 255).toString(16).padStart(2, '0'); };
+  return '#' + f(0) + f(8) + f(4);
+}
+const lum = h => { const c = [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16) / 255).map(v => v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * c[0] + .7152 * c[1] + .0722 * c[2]; };
+const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05); };
+function showColor(hex) {
+  if (!/^#[0-9a-f]{6}$/i.test(hex || '')) return '#86857f';
+  let [h, s, l] = hexToHsl(hex); s = Math.min(s, .7); let out = hslToHex(h, s, l);
+  while (contrast(out, '#0d0d0d') < 4.5 && l < .95) { l += .02; out = hslToHex(h, s, l); }
+  return out;
+}
+const nearRose = hex => { const [h, s] = hexToHsl(hex); return (h >= 330 || h <= 25) && s > .35; };
+const labelOf = t => { const id = t.labelId || (t.projectId && S.projects.get(t.projectId)?.labelId); const l = id && S.labels.get(id); return live(l) ? l : null; };
+const labelTag = l => l ? `<span class="lab"><i style="background:${showColor(l.color)}"></i>${esc(l.title)}</span>` : '';
 
 /* ---------- repeat ---------- */
 // rule: {type:'daily'|'weekdays'|'weekly'|'monthly'|'yearly', days:[0..6], dom:1..31|'last', md:'MM-DD'}
@@ -71,7 +100,7 @@ function repMatch(r, s) {
   }
   return false;
 }
-function repNext(r, from, inclusive) { // first matching day after (or on) `from`
+function repNext(r, from, inclusive) {
   let s = inclusive ? from : addDays(from, 1);
   for (let i = 0; i < 800; i++, s = addDays(s, 1)) if (repMatch(r, s)) return s;
   return null;
@@ -85,35 +114,51 @@ function repLabel(r) {
   if (r.type === 'yearly') return '毎年' + +r.md.slice(0, 2) + '/' + +r.md.slice(3);
   return '';
 }
-// on completion: create the next occurrence (option A: only one live occurrence, missed days are not piled up)
+// option A: only one live occurrence; the next one is created when this one is completed
 function spawnNext(t) {
   const base = t.when && t.when > today() ? t.when : today();
   const next = repNext(t.repeat, base); if (!next) return null;
   const off = t.deadline && t.when ? diffDays(t.when, t.deadline) : null;
-  const n = newTask({ title: t.title, notes: t.notes, when: next, deadline: off !== null ? addDays(next, off) : null, leadDays: t.leadDays, list: t.list === 'inbox' ? 'anytime' : t.list,
-    areaId: t.areaId, projectId: t.projectId, repeat: t.repeat, repeatOf: t.repeatOf || t.id, order: Date.now() });
+  const n = newTask({ title: t.title, notes: t.notes, when: next, deadline: off !== null ? addDays(next, off) : null, leadDays: t.leadDays, list: t.list,
+    labelId: t.labelId, projectId: t.projectId, repeat: t.repeat, repeatOf: t.repeatOf || t.id, order: Date.now() });
   saveTask(n);
-  kids(t.id).forEach(k => saveTask(newTask({ title: k.title, notes: k.notes, parentId: n.id, projectId: n.projectId, areaId: n.areaId, list: 'anytime', order: k.order })));
+  kids(t.id).forEach(k => saveTask(newTask({ title: k.title, notes: k.notes, parentId: n.id, order: k.order })));
   t.spawnedId = n.id; saveTask(t);
   return n;
 }
-function unspawn(t) { // undo: remove the occurrence created by completing t
+function unspawn(t) {
   const n = t.spawnedId && S.tasks.get(t.spawnedId);
   if (live(n) && !n.completedAt) { const d = now(); [n, ...kids(n.id)].forEach(x => { x.deletedAt = d; saveTask(x); }); }
   t.spawnedId = null;
 }
+function fixRepeatWhen(t) {
+  const td = today(); const from = t.when && t.when >= td ? t.when : td;
+  if (!t.when || !(t.when >= td && repMatch(t.repeat, t.when))) t.when = repNext(t.repeat, from, true);
+  if (t.list === 'someday') t.list = 'anytime';
+}
 
-/* ---------- derived ---------- */
+/* ---------- where does a task live ---------- */
 const kids = id => T().filter(t => t.parentId === id);
 const openKids = id => kids(id).filter(t => !t.completedAt);
 const lead = t => t.leadDays ?? S.meta.defaultLead ?? 3;
-const projOf = t => t.projectId ? S.projects.get(t.projectId) : null;
-const isInbox = t => !t.parentId && t.list === 'inbox' && !t.when && !t.projectId && !t.areaId;
-function inToday(t, td) { return t.list !== 'someday' && ((t.when && t.when <= td) || (t.deadline && t.deadline <= td)); }
-function inUpcoming(t, td) { return !inToday(t, td) && t.list !== 'someday' && ((t.when && t.when > td) || (t.deadline && t.deadline > td)); }
-function upKey(t, td) { return (t.when && t.when > td) ? t.when : t.deadline; }
-function isAnytime(t, td) { return !t.parentId && !isInbox(t) && t.list !== 'someday' && (!t.when || t.when <= td); }
 const active = t => !t.completedAt;
+function where(t, td) { // top-level tasks only; subtasks follow their parent
+  if (t.completedAt) return 'done';
+  if ((t.when && t.when <= td) || (t.deadline && t.deadline <= td)) return 'today';
+  if (t.when && t.when > td) return 'upcoming';
+  if (t.list === 'someday') return 'someday';
+  if (t.list === 'anytime') return 'anytime';
+  return 'inbox';
+}
+const WHERE_JP = { inbox: 'Inbox', today: '今日', upcoming: '予定', someday: 'いつか', anytime: 'いつでも', done: '完了' };
+const tops = () => T().filter(t => !t.parentId);
+function passFilter(t) {
+  const f = S.meta.filter; if (!f) return true;
+  if (f.kind === 'label') return labelOf(t)?.id === f.id;
+  if (f.kind === 'project') return t.projectId === f.id;
+  return true;
+}
+const listOf = (w, td) => tops().filter(t => where(t, td) === w && passFilter(t));
 
 function badge(dl, ld, td) {
   if (!dl) return '';
@@ -125,11 +170,11 @@ function badge(dl, ld, td) {
 }
 
 /* ---------- navigation ---------- */
-const TABS = ['inbox', 'today', 'upcoming', 'projects'];
-const nav = { tab: 'inbox', stack: [] }; // stack items: {v:'task'|'project'|'area'|'list', id}
+const TABS = ['inbox', 'today', 'upcoming', 'someday', 'done'];
+const nav = { tab: 'inbox', stack: [] }; // stack: {v:'task'|'project'|'settings'|'label'|'pick', id}
 const cur = () => nav.stack[nav.stack.length - 1] || { v: nav.tab };
 function go(v, id) { nav.stack.push({ v, id }); history.pushState({ d: nav.stack.length }, ''); render('r'); }
-function back() { if (nav.stack.length) { history.back(); } }
+function back() { if (nav.stack.length) history.back(); }
 window.addEventListener('popstate', () => { if (nav.stack.length) { nav.stack.pop(); render('l'); } });
 function setTab(tab, dir) {
   if (tab === nav.tab && !nav.stack.length) { $('#view').scrollTop = 0; return; }
@@ -140,18 +185,17 @@ function setTab(tab, dir) {
 }
 
 /* ---------- rendering ---------- */
-// save a typed-but-not-entered subtask (on Enter, 追加, leaving the screen or closing the app)
-function flushSub() {
+function flushSub() { // keep a typed-but-not-entered subtask
   const el = $('#subadd'); if (!el) return false; const v = el.value.trim(); if (!v) return false;
   const p = S.tasks.get(el.dataset.pid); if (!live(p)) return false; el.value = ''; $('#subbtn').hidden = true;
-  saveTask(newTask({ title: v, parentId: p.id, projectId: p.projectId, areaId: p.areaId, list: 'anytime', order: Date.now() }));
+  saveTask(newTask({ title: v, parentId: p.id, order: Date.now() }));
   return true;
 }
-// leftover dated tasks move forward to today when the day changes
-function rollover(td) {
-  for (const t of T()) if (active(t) && t.when && t.when < td && t.list !== 'someday') { t.when = td; saveTask(t); }
+function rollover(td) { // leftover dated tasks move forward to today
+  for (const t of tops()) if (active(t) && t.when && t.when < td) { t.when = td; saveTask(t); }
 }
 let lastDay = today();
+const GEAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.4 7.4 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.4 7.4 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.4 7.4 0 0 0 1.7 1l.4 2.5h4l.4-2.5a7.4 7.4 0 0 0 1.7-1l2.4 1 2-3.4ZM13 15.5A3.5 3.5 0 1 1 13 8.5a3.5 3.5 0 0 1 0 7Z" transform="translate(-1 0)"/></svg>';
 function render(anim) {
   flushSub();
   if (today() !== lastDay) rollover(today());
@@ -161,57 +205,65 @@ function render(anim) {
     case 'inbox': h = vInbox(td); break;
     case 'today': h = vToday(td); break;
     case 'upcoming': h = vUpcoming(td); break;
-    case 'projects': h = vProjects(td); break;
+    case 'someday': h = vSomeday(td); break;
+    case 'done': h = vDone(td); break;
     case 'task': h = vTask(c.id, td); break;
     case 'project': h = vProject(c.id, td); break;
-    case 'area': h = vArea(c.id, td); break;
-    case 'list': h = vList(c.id, td); break;
+    case 'pick': h = vPick(c.id, td); break;
+    case 'settings': h = vSettings(td); break;
+    case 'label': h = vLabel(c.id); break;
   }
   if (!h) { nav.stack.pop(); return render(anim); }
-  $('#hdr').innerHTML = hdr(h.sub, h.title, h.count, nav.stack.length ? backLabel() : null, h.small);
+  const root = !nav.stack.length;
+  $('#hdr').innerHTML = hdr(h.sub, h.title, h.count, root ? null : backLabel(), h.small, root);
   const old = $('#view'); const v = document.createElement('div'); v.className = 'view'; v.id = 'view';
   if (anim) v.classList.add(anim === 'l' ? 'in-l' : 'in-r');
-  v.innerHTML = h.body; old.replaceWith(v);
+  v.innerHTML = (root ? filterBar() : '') + h.body; old.replaceWith(v);
   if (!anim && old.scrollTop) v.scrollTop = old.scrollTop;
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === nav.tab));
-  const ib = T().filter(t => active(t) && isInbox(t)).length; $('#tn-inbox').textContent = ib ? ib : '';
+  const ib = tops().filter(t => where(t, td) === 'inbox').length; $('#tn-inbox').textContent = ib ? ib : '';
   $('#fabwrap').hidden = !(c.v === 'inbox');
   h.after && h.after(v);
 }
 function backLabel() {
   const prev = nav.stack[nav.stack.length - 2];
-  if (!prev) return { inbox: 'Inbox', today: '今日', upcoming: '予定', projects: 'プロジェクト' }[nav.tab];
+  if (!prev) return WHERE_JP[nav.tab];
   if (prev.v === 'project') return S.projects.get(prev.id)?.title || 'プロジェクト';
-  if (prev.v === 'area') return S.areas.get(prev.id)?.title || 'エリア';
-  if (prev.v === 'list') return LISTS[prev.id];
   if (prev.v === 'task') return S.tasks.get(prev.id)?.title || 'タスク';
+  if (prev.v === 'settings') return '設定';
   return '戻る';
 }
-function hdr(sub, title, count, backTo, small) {
-  return `<div class="sub">${backTo ? `<button type="button" class="back" data-a="back">‹ ${esc(backTo)}</button>` : `<span>${esc(sub)}</span>`}${backTo && sub && sub !== backTo ? `<span>${esc(sub)}</span>` : ''}</div>
+function hdr(sub, title, count, backTo, small, gear) {
+  return `<div class="sub">${backTo ? `<button type="button" class="back" data-a="back">‹ ${esc(backTo)}</button>` : `<span>${esc(sub)}</span>`}${backTo && sub && sub !== backTo ? `<span>${esc(sub)}</span>` : ''}${gear ? `<button type="button" class="gear" data-a="settings" aria-label="設定">${GEAR}</button>` : ''}</div>
   <div class="tr"><span class="h1${small ? ' sm' : ''}">${esc(title)}</span>${count !== undefined && count !== null ? `<span class="cnt">${count}</span>` : ''}</div>`;
+}
+function filterBar() {
+  const ls = [...S.labels.values()].filter(live).sort(byOrder);
+  const ps = [...S.projects.values()].filter(p => live(p) && !p.completedAt).sort(byOrder);
+  if (!ls.length && !ps.length) return '';
+  const f = S.meta.filter, on = (k, id) => f && f.kind === k && f.id === id;
+  return `<div class="fbar" role="toolbar" aria-label="絞り込み"><button type="button" class="fc${f ? '' : ' on'}" data-a="filter">すべて</button>${ls.map(l => `<button type="button" class="fc${on('label', l.id) ? ' on' : ''}" data-a="filter" data-k="label" data-id="${l.id}"><i style="background:${showColor(l.color)}"></i>${esc(l.title)}</button>`).join('')}${ps.map(p => `<button type="button" class="fc pj${on('project', p.id) ? ' on' : ''}" data-a="filter" data-k="project" data-id="${p.id}">${esc(p.title)}</button>`).join('')}</div>`;
 }
 
 /* task row */
 function row(t, td, o = {}) {
-  const p = projOf(t), par = t.parentId ? S.tasks.get(t.parentId) : null;
+  const p = t.projectId ? S.projects.get(t.projectId) : null, par = t.parentId ? S.tasks.get(t.parentId) : null;
   const ks = t.parentId ? [] : kids(t.id); const kd = ks.filter(k => k.completedAt).length;
   const meta = [];
-  if (o.ctx && par) meta.push(`<span>↳ ${esc(par.title)}</span>`);
-  if (o.ctx && p && !par) meta.push(`<span>${esc(p.title)}</span>`);
-  if (o.ctx && !p && t.areaId && !par) meta.push(`<span>${esc(S.areas.get(t.areaId)?.title || '')}</span>`);
+  if (o.parentName && par) meta.push(`<span>↳ ${esc(par.title)}</span>`);
+  if (!t.parentId) { const l = labelOf(t); if (l) meta.push(labelTag(l)); }
+  if (live(p) && !o.inProject) meta.push(`<button type="button" class="tg pjl" data-a="proj" data-id="${p.id}">${esc(p.title)}</button>`);
+  if (o.where) meta.push(`<span>${o.where}</span>`);
   if (ks.length) meta.push(o.nest ? `<span class="tg" data-a="fold" data-id="${t.id}">子タスク ${kd}/${ks.length} ${S.meta.collapsed[t.id] ? '▸' : '▾'}</span>` : `<span>子タスク ${kd}/${ks.length}</span>`);
-  const sch = o.child && !t.completedAt && (inToday(t, td) || inUpcoming(t, td)); // child already scheduled elsewhere: show quietly
-  if (sch) meta.push(`<span>${inToday(t, td) ? '今日' : '予定 ' + md(upKey(t, td))}</span>`);
-  if (o.when && t.when && t.when > td) meta.push(`<span>${md(t.when)}に開始</span>`);
-  if (t.repeat) meta.push(`<span>↻ ${repLabel(t.repeat)}</span>`);
+  if (t.repeat && !t.parentId) meta.push(`<span>↻ ${repLabel(t.repeat)}</span>`);
+  if (o.whenDate && t.when && t.when > td) meta.push(`<span>${mdw(t.when)}</span>`);
   if (t.notes) meta.push('<span>メモ</span>');
   if (t.audioId) meta.push('<span>● 録音</span>');
   const done = !!t.completedAt;
   return `<div class="row${o.child ? ' ch' : ''}" data-id="${t.id}">
     <button type="button" class="cb${done ? ' on' : ''}" data-a="check" data-id="${t.id}" aria-label="${done ? '未完了に戻す' : '完了'}"><i></i></button>
-    <div class="rb" data-a="open" data-id="${t.id}"><div class="tt${done ? ' dn' : sch ? ' dim' : ''}">${esc(t.title) || '<span class="k">（無題）</span>'}</div>${meta.length ? `<div class="mt">${meta.join('')}</div>` : ''}</div>
-    <span>${done ? '' : badge(t.deadline, lead(t), td)}</span></div>`;
+    <div class="rb" data-a="open" data-id="${t.id}"><div class="tt${done ? ' dn' : ''}">${esc(t.title) || '<span class="k">（無題）</span>'}</div>${meta.length ? `<div class="mt">${meta.join('')}</div>` : ''}</div>
+    <span>${done || t.parentId ? '' : badge(t.deadline, lead(t), td)}</span></div>`;
 }
 function nested(list, td, o = {}) {
   return list.map(t => {
@@ -223,137 +275,89 @@ function nested(list, td, o = {}) {
 const byOrder = (a, b) => (a.order ?? 0) - (b.order ?? 0);
 const byNewest = (a, b) => b.createdAt.localeCompare(a.createdAt);
 const empty = m => `<p class="empty">${m}</p>`;
+const fNote = () => S.meta.filter ? '（絞り込み中）' : '';
 
 function vInbox(td) {
-  const l = T().filter(t => active(t) && isInbox(t)).sort(byNewest);
-  return { sub: '未整理', title: 'Inbox', count: l.length, body: l.length ? nested(l, td) : empty('Inbox は空です。<br>右下の＋で、思いついたことを入れましょう。') };
+  const l = listOf('inbox', td).sort(byNewest);
+  return { sub: 'いつやるか未定' + fNote(), title: 'Inbox', count: l.length, body: l.length ? nested(l, td) : empty('Inbox は空です。<br>右下の＋で、思いついたことを入れましょう。') };
 }
 function vToday(td) {
   const d = new Date();
-  const l = T().filter(t => active(t) && inToday(t, td));
+  const l = listOf('today', td);
   const od = l.filter(t => t.deadline && t.deadline < td).sort((a, b) => a.deadline.localeCompare(b.deadline));
   const dt = l.filter(t => t.deadline === td);
   const rest = l.filter(t => !od.includes(t) && !dt.includes(t)).sort(byOrder);
+  const any = listOf('anytime', td).sort(byOrder);
   let b = '';
-  if (od.length) b += `<div class="sec r"><span>期限切れ</span><span>${od.length}</span></div>` + od.map(t => row(t, td, { ctx: 1 })).join('');
-  if (dt.length || rest.length) b += `<div class="sec"><span>今日やる</span><span>${dt.length + rest.length}</span></div>` + [...dt, ...rest].map(t => row(t, td, { ctx: 1 })).join('');
-  return { sub: `${d.getMonth() + 1}月${d.getDate()}日 ${WD[d.getDay()]}曜日`, title: '今日', count: l.length, body: b || empty('今日やることはありません。') };
+  if (od.length) b += `<div class="sec r"><span>期限切れ</span><span>${od.length}</span></div>` + nested(od, td);
+  if (dt.length || rest.length) b += `<div class="sec"><span>今日やる</span><span>${dt.length + rest.length}</span></div>` + nested([...dt, ...rest], td);
+  if (!l.length) b += empty('今日やることはありません。');
+  b += `<button type="button" class="sec any" data-a="anyfold" aria-expanded="${S.meta.anyOpen ? 'true' : 'false'}"><span>いつでも（手が空いたら）${S.meta.anyOpen ? '▾' : '▸'}</span><span>${any.length}</span></button>`;
+  if (S.meta.anyOpen) b += any.length ? nested(any, td) : `<p class="k" style="padding:12px 0">日を決めずに、やると決めたものがここに入ります。</p>`;
+  return { sub: `${d.getMonth() + 1}月${d.getDate()}日 ${WD[d.getDay()]}曜日` + fNote(), title: '今日', count: l.length, body: b };
 }
 function vUpcoming(td) {
-  const l = T().filter(t => active(t) && inUpcoming(t, td)).map(t => [upKey(t, td), t]).sort((a, b) => a[0].localeCompare(b[0]) || byOrder(a[1], b[1]));
+  const l = listOf('upcoming', td).sort((a, b) => a.when.localeCompare(b.when) || byOrder(a, b));
   const lim = addDays(td, 7); let b = '', last = '';
-  for (const [k, t] of l) {
-    let g, lab;
+  for (const t of l) {
+    const k = t.when; let g, lab;
     if (k <= lim) { g = k; lab = (k === addDays(td, 1) ? '明日 ' : '') + mdw(k); }
     else { const d = parseD(k); g = k.slice(0, 7); lab = `${d.getFullYear()}年${d.getMonth() + 1}月`; }
     if (g !== last) { b += `<div class="sec"><span>${lab}</span><span></span></div>`; last = g; }
-    b += row(t, td, { ctx: 1 });
+    b += nested([t], td, { whenDate: k > lim });
   }
-  return { sub: 'これからの予定と締切', title: '予定', count: l.length, body: b || empty('先の予定はありません。<br>タスクの「いつやる」や締切に日付を入れるとここに並びます。') };
+  return { sub: 'やる日が決まっている' + fNote(), title: '予定', count: l.length, body: b || empty('先の予定はありません。<br>タスクの「いつ」で日付を選ぶとここに並びます。') };
 }
-const LISTS = { anytime: 'いつでも', someday: 'いつか', logbook: 'ログブック' };
-function pStats(p) { const ts = T().filter(t => t.projectId === p.id && !t.parentId); return [ts.filter(t => t.completedAt).length, ts.length]; }
-function projRow(p, td) {
-  const [d, n] = pStats(p);
-  return `<button type="button" class="nrow pj" data-a="proj" data-id="${p.id}"><span class="nm">${esc(p.title)}</span><span class="nv">${badge(p.deadline, p.leadDays ?? S.meta.defaultLead, td)}<span>${n ? Math.round(d / n * 100) + '%' : '—'}</span></span></button>`;
+function vSomeday(td) {
+  const l = listOf('someday', td).sort(byNewest);
+  return { sub: 'やるかもしれない' + fNote(), title: 'いつか', count: l.length, body: l.length ? nested(l, td) : empty('「いつか」にしたものがここに並びます。') };
 }
-function vProjects(td) {
-  const all = T(); const cnt = f => all.filter(f).length;
-  const ps = [...S.projects.values()].filter(p => live(p) && !p.completedAt);
-  const as = [...S.areas.values()].filter(live).sort(byOrder);
-  let b = `<div class="sec"><span>リスト</span><span></span></div>
-  <button type="button" class="nrow" data-a="list" data-id="anytime"><span class="nm">いつでも</span><span class="nv">${cnt(t => active(t) && isAnytime(t, td))}</span></button>
-  <button type="button" class="nrow" data-a="list" data-id="someday"><span class="nm">いつか</span><span class="nv">${cnt(t => active(t) && !t.parentId && t.list === 'someday')}</span></button>
-  <button type="button" class="nrow" data-a="list" data-id="logbook"><span class="nm">ログブック</span><span class="nv">${cnt(t => t.completedAt)}</span></button>`;
-  const loose = ps.filter(p => !p.areaId || !live(S.areas.get(p.areaId))).sort(byOrder);
-  b += `<div class="sec"><span>プロジェクト</span><span>${ps.length}</span></div>` + (loose.length ? loose.map(p => projRow(p, td)).join('') : '');
-  for (const a of as) {
-    b += `<button type="button" class="nrow ar" data-a="area" data-id="${a.id}" style="margin-top:12px"><span class="nm">${esc(a.title)}</span><span class="nv">エリア</span></button>`;
-    b += ps.filter(p => p.areaId === a.id).sort(byOrder).map(p => projRow(p, td)).join('');
+function vDone(td) {
+  const l = T().filter(t => t.completedAt && (!t.parentId || !S.tasks.get(t.parentId)?.completedAt) && passFilter(t.parentId ? S.tasks.get(t.parentId) || t : t));
+  const pj = S.meta.filter ? [] : [...S.projects.values()].filter(p => live(p) && p.completedAt).map(p => ({ ...p, _p: 1 }));
+  const all = [...l, ...pj].sort((a, b) => b.completedAt.localeCompare(a.completedAt)).slice(0, 300);
+  let last = '', b = '';
+  for (const t of all) {
+    const k = dstr(new Date(t.completedAt));
+    if (k !== last) { b += `<div class="sec"><span>${k === td ? '今日' : mdw(k)}</span><span></span></div>`; last = k; }
+    b += t._p ? `<div class="row"><button type="button" class="cb on" data-a="reopenproj" data-id="${t.id}" aria-label="プロジェクトを再開"><i></i></button><div class="rb" data-a="proj" data-id="${t.id}"><div class="tt dn">${esc(t.title)}</div><div class="mt"><span>プロジェクト</span></div></div><span></span></div>`
+      : row(t, td, { parentName: 1 });
   }
-  b += `<div class="btns"><button type="button" class="btn" data-a="newproj">＋ プロジェクト</button><button type="button" class="btn" data-a="newarea">＋ エリア</button></div>`;
-  const le = S.meta.lastExport ? new Date(S.meta.lastExport) : null;
-  b += `<div class="sec"><span>バックアップ</span><span></span></div>
-  <p class="k" style="margin:12px 0 0">最後の書き出し：${le ? `${le.getFullYear()}/${le.getMonth() + 1}/${le.getDate()}` : 'まだありません'}。データはこの iPhone の中だけにあります。週に一度は書き出して「ファイル」に保存してください。</p>
-  <div class="fld"><span class="lb">バックアップのお知らせ（その日を過ぎて開いたときに表示）</span><div class="dline">
-  <select class="sel" data-a="bkplan">${Object.entries(BK_PLANS).map(([k, l]) => `<option value="${k}"${S.meta.backupPlan === k ? ' selected' : ''}>${l}</option>`).join('')}</select>
-  <label class="k" style="display:flex;align-items:center;gap:8px;min-height:44px"><input type="checkbox" data-a="bkaudio"${S.meta.backupAudio ? ' checked' : ''} style="width:20px;height:20px;accent-color:var(--ac)">録音も含める</label></div></div>
-  <div class="btns" style="padding-top:0"><button type="button" class="btn" data-a="bktest">いますぐお知らせを表示して試す</button></div>
-  <div class="btns"><button type="button" class="btn" data-a="export">書き出し</button><button type="button" class="btn" data-a="exportfull">録音も含めて書き出し</button><button type="button" class="btn" data-a="import">読み込み</button></div>
-  <div class="sec"><span>設定</span><span></span></div>
-  ${hasHomeBar() ? `<div class="fld"><span class="lb">フッターの位置</span><label style="display:flex;align-items:center;gap:10px;min-height:44px"><input type="checkbox" data-a="flush"${S.meta.footerFlush ? ' checked' : ''} style="width:20px;height:20px;accent-color:var(--ac)">画面の下端に寄せる（ホームバーに重ねる）</label></div>` : ''}
-  <div class="fld"><span class="lb">準備期間の初期値（締切の何日前から印を付けるか）</span>
-  <select class="sel" data-a="deflead">${LEADS.map(([n, l]) => `<option value="${n}"${S.meta.defaultLead === n ? ' selected' : ''}>${l}</option>`).join('')}${LEADS.some(l => l[0] === S.meta.defaultLead) ? '' : `<option selected value="${S.meta.defaultLead}">${S.meta.defaultLead}日前</option>`}<option value="custom">日数を指定…</option></select></div>
-  <p class="k" style="padding-top:16px">GTD v${VERSION}</p>`;
-  return { sub: 'リストとプロジェクト', title: 'プロジェクト', count: ps.length, body: b };
+  return { sub: '終わったもの' + fNote(), title: '完了', count: l.length, body: b || empty('完了したものがここに並びます。') };
 }
-function vList(id, td) {
-  let l, b;
-  if (id === 'anytime') {
-    l = T().filter(t => active(t) && isAnytime(t, td));
-    const groups = new Map();
-    for (const t of l) { const k = t.projectId ? 'p' + t.projectId : t.areaId ? 'a' + t.areaId : ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(t); }
-    const gname = k => k === '' ? 'どこにも属さない' : (k[0] === 'p' ? S.projects.get(k.slice(1))?.title : S.areas.get(k.slice(1))?.title) || '';
-    b = [...groups.entries()].sort((x, y) => (x[0] === '' ? -1 : y[0] === '' ? 1 : gname(x[0]).localeCompare(gname(y[0]), 'ja'))).map(([k, ts]) => {
-      const name = gname(k);
-      return `<div class="sec"><span>${esc(name)}</span><span>${ts.length}</span></div>` + nested(ts.sort(byOrder), td);
-    }).join('');
-  } else if (id === 'someday') {
-    l = T().filter(t => active(t) && !t.parentId && t.list === 'someday').sort(byNewest);
-    b = nested(l, td, { ctx: 1 });
-  } else {
-    l = T().filter(t => t.completedAt);
-    const pj = [...S.projects.values()].filter(p => live(p) && p.completedAt).map(p => ({ ...p, _p: 1 }));
-    const all = [...l, ...pj].sort((a, b) => b.completedAt.localeCompare(a.completedAt));
-    let last = ''; b = '';
-    for (const t of all) {
-      const k = dstr(new Date(t.completedAt));
-      if (k !== last) { b += `<div class="sec"><span>${k === td ? '今日' : mdw(k)}</span><span></span></div>`; last = k; }
-      b += t._p ? `<div class="row"><button type="button" class="cb on" data-a="reopenproj" data-id="${t.id}" aria-label="プロジェクトを再開"><i></i></button><div><div class="tt dn">${esc(t.title)}</div><div class="mt"><span>プロジェクト</span></div></div><span></span></div>` : row(t, td, { ctx: 1 });
-    }
-  }
-  return { sub: id === 'logbook' ? '完了したもの' : id === 'someday' ? 'いつかやるかもしれないこと' : '日付を決めずに進めるもの', title: LISTS[id], count: l.length, body: b || empty('まだありません。') };
-}
+
+/* project: a window across all lists */
 function vProject(id, td) {
   const p = S.projects.get(id); if (!live(p)) return null;
-  const ts = T().filter(t => active(t) && t.projectId === id && !t.parentId).sort(byOrder);
-  const done = T().filter(t => t.completedAt && t.projectId === id && !t.parentId).length;
-  const b = `<textarea class="dnotes" data-pf="notes" rows="2" placeholder="メモ" style="padding:12px 0;border-bottom:1px solid var(--ln)">${esc(p.notes)}</textarea>
-  ${nested(ts, td, { when: 1 })}
-  <button type="button" class="addrow" data-a="addto" data-id="${id}">＋ タスクを追加</button>
-  ${done ? `<p class="k" style="padding-top:12px">完了 ${done}件はログブックにあります</p>` : ''}
-  <div class="sec"><span>プロジェクトの設定</span><span></span></div>
-  ${deadlineField(p, td, 'p')}
-  <div class="fld"><span class="lb">エリア</span><select class="sel" data-a="parea">${areaOptions(p.areaId)}</select></div>
-  <div class="btns"><button type="button" class="btn" data-a="renproj">名前を変更</button><button type="button" class="btn pri" data-a="doneproj">プロジェクトを完了</button><button type="button" class="btn dan" data-a="delproj">削除</button></div>`;
-  return { sub: p.areaId && live(S.areas.get(p.areaId)) ? S.areas.get(p.areaId).title : 'プロジェクト', title: p.title, count: ts.length, body: b, small: p.title.length > 8,
-    after: v => autosize(v.querySelector('[data-pf]')) };
-}
-function vArea(id, td) {
-  const a = S.areas.get(id); if (!live(a)) return null;
-  const ps = [...S.projects.values()].filter(p => live(p) && !p.completedAt && p.areaId === id).sort(byOrder);
-  const ts = T().filter(t => active(t) && t.areaId === id && !t.projectId && !t.parentId && t.list !== 'someday').sort(byOrder);
-  const b = `<div class="sec"><span>プロジェクト</span><span>${ps.length}</span></div>${ps.map(p => projRow(p, td)).join('')}
-  <div class="sec"><span>タスク</span><span>${ts.length}</span></div>${nested(ts, td, { when: 1 })}
-  <button type="button" class="addrow" data-a="addtoarea" data-id="${id}">＋ タスクを追加</button>
-  <div class="btns"><button type="button" class="btn" data-a="newproj" data-area="${id}">＋ プロジェクト</button><button type="button" class="btn" data-a="moveup">上へ</button><button type="button" class="btn" data-a="movedown">下へ</button><button type="button" class="btn" data-a="renarea">名前を変更</button><button type="button" class="btn dan" data-a="delarea">削除</button></div>`;
-  return { sub: 'エリア', title: a.title, count: ts.length + ps.length, body: b, small: a.title.length > 8 };
-}
-function areaOptions(sel) {
-  return `<option value="">なし</option>` + [...S.areas.values()].filter(live).sort(byOrder).map(a => `<option value="${a.id}"${a.id === sel ? ' selected' : ''}>${esc(a.title)}</option>`).join('');
-}
-function placeOptions(t) {
-  const ps = [...S.projects.values()].filter(p => live(p) && !p.completedAt);
-  const as = [...S.areas.values()].filter(live).sort(byOrder);
-  let o = `<option value="">なし</option>`;
-  const opt = (v, l) => `<option value="${v}"${(t.projectId ? 'p:' + t.projectId : t.areaId ? 'a:' + t.areaId : '') === v ? ' selected' : ''}>${esc(l)}</option>`;
-  ps.filter(p => !p.areaId || !live(S.areas.get(p.areaId))).forEach(p => o += opt('p:' + p.id, p.title));
-  for (const a of as) {
-    o += `<optgroup label="${esc(a.title)}">` + opt('a:' + a.id, a.title + '（エリア）');
-    ps.filter(p => p.areaId === a.id).forEach(p => o += opt('p:' + p.id, p.title));
-    o += '</optgroup>';
+  const ts = tops().filter(t => t.projectId === id);
+  const open = ts.filter(active), done = ts.filter(t => t.completedAt);
+  let b = `<textarea class="dnotes" data-pf="notes" rows="1" placeholder="メモ" style="padding:12px 0;border-bottom:1px solid var(--ln)">${esc(p.notes)}</textarea>
+  <div class="prog"><span style="width:${ts.length ? Math.round(done.length / ts.length * 100) : 0}%"></span></div><p class="k" style="margin:6px 0 0">完了 ${done.length} / ${ts.length}${p.completedAt ? '・このプロジェクトは完了済み' : ''}</p>`;
+  for (const w of ['inbox', 'today', 'anytime', 'upcoming', 'someday']) {
+    const l = open.filter(t => where(t, td) === w).sort(w === 'upcoming' ? (a, b) => a.when.localeCompare(b.when) : byOrder);
+    if (l.length) b += `<div class="sec"><span>${WHERE_JP[w]}</span><span>${l.length}</span></div>` + nested(l, td, { inProject: 1, whenDate: 1 });
   }
-  return o;
+  b += `<div class="btns"><button type="button" class="btn" data-a="addto" data-id="${id}">＋ タスクを追加</button><button type="button" class="btn" data-a="pick" data-id="${id}">Inbox から追加</button></div>`;
+  if (done.length) b += `<div class="sec"><span>完了</span><span>${done.length}</span></div>` + done.sort((a, b) => b.completedAt.localeCompare(a.completedAt)).slice(0, 20).map(t => row(t, td, { inProject: 1 })).join('');
+  b += `<div class="sec"><span>プロジェクトの設定</span><span></span></div>
+  ${deadlineField(p, td, 'p')}
+  <div class="fld"><span class="lb">ラベル</span>${labelSelect(p.labelId, 'plabel')}</div>
+  <div class="btns"><button type="button" class="btn" data-a="renproj">名前を変更</button>${p.completedAt ? '<button type="button" class="btn" data-a="reopenproj" data-id="' + p.id + '">再開する</button>' : '<button type="button" class="btn pri" data-a="doneproj">プロジェクトを完了</button>'}<button type="button" class="btn dan" data-a="delproj">削除</button></div>`;
+  return { sub: 'プロジェクト', title: p.title, count: open.length, body: b, small: p.title.length > 8, after: v => autosize(v.querySelector('[data-pf]')) };
+}
+function vPick(pid, td) { // choose Inbox tasks to pull into a project; their いつ stays unset
+  const p = S.projects.get(pid); if (!live(p)) return null;
+  const l = tops().filter(t => where(t, td) === 'inbox' && t.projectId !== pid).sort(byNewest);
+  const b = l.length ? `<p class="k" style="margin:12px 0 0">選んだタスクに「${esc(p.title)}」の印が付きます。いつやるかは未定のまま Inbox に残ります。</p>
+    ${l.map(t => `<label class="pick"><input type="checkbox" value="${t.id}"><span class="tt">${esc(t.title)}</span>${t.projectId ? `<span class="k">${esc(S.projects.get(t.projectId)?.title || '')}</span>` : ''}</label>`).join('')}
+    <div class="btns"><button type="button" class="btn pri" data-a="pickgo" data-id="${pid}">選んだタスクを追加</button></div>` : empty('Inbox に取り込めるタスクはありません。');
+  return { sub: p.title, title: 'Inbox から追加', small: true, body: b };
+}
+function labelSelect(sel, a) {
+  return `<select class="sel" data-a="${a}"><option value="">なし</option>${[...S.labels.values()].filter(live).sort(byOrder).map(l => `<option value="${l.id}"${l.id === sel ? ' selected' : ''}>${esc(l.title)}</option>`).join('')}<option value="__new">＋ 新しいラベル…</option></select>`;
+}
+function projectSelect(sel) {
+  return `<select class="sel" data-a="tproj"><option value="">なし</option>${[...S.projects.values()].filter(p => live(p) && (!p.completedAt || p.id === sel)).sort(byOrder).map(p => `<option value="${p.id}"${p.id === sel ? ' selected' : ''}>${esc(p.title)}</option>`).join('')}<option value="__new">＋ 新しいプロジェクト…</option></select>`;
 }
 function deadlineField(x, td, kind) {
   const ld = x.leadDays;
@@ -377,28 +381,65 @@ function repeatField(t) {
 function vTask(id, td) {
   const t = S.tasks.get(id); if (!live(t)) return null;
   const par = t.parentId ? S.tasks.get(t.parentId) : null;
-  const sched = t.list === 'someday' ? 'someday' : t.when ? (t.when <= td ? 'today' : 'date') : (t.list === 'anytime' || t.projectId || t.areaId) ? 'anytime' : 'inbox';
-  const where = t.completedAt ? 'ログブック' : isInbox(t) ? 'Inbox' : inToday(t, td) ? '今日' : inUpcoming(t, td) ? '予定' : t.list === 'someday' ? 'いつか' : 'いつでも';
+  const w = par ? where(par, td) : where(t, td);
   const ks = t.parentId ? [] : kids(t.id).sort(byOrder);
-  const b = `<div class="fld"><span class="lb">タイトル</span><textarea class="dnotes" style="min-height:0" data-tf="title" rows="1" placeholder="タイトル">${esc(t.title)}</textarea></div>
-  <div class="fld"><textarea class="dnotes" data-tf="notes" rows="2" placeholder="メモ">${esc(t.notes)}</textarea></div>
-  <div class="fld"><span class="lb">いつやる</span><div class="chips">
-    <button type="button" class="chip${sched === 'today' ? ' on' : ''}" data-a="sched" data-v="today">今日</button>
-    <button type="button" class="chip${sched === 'anytime' ? ' on' : ''}" data-a="sched" data-v="anytime">いつでも</button>
-    <button type="button" class="chip${sched === 'someday' ? ' on' : ''}" data-a="sched" data-v="someday">いつか</button>
-    ${sched !== 'inbox' && !t.parentId ? `<button type="button" class="chip" data-a="sched" data-v="inbox">Inboxに戻す</button>` : ''}
-  </div><div class="dline" style="margin-top:10px"><span class="k">日付</span><input type="date" class="dinp" data-a="when" value="${t.when || ''}">${t.when ? `<button type="button" class="x" data-a="whenclr" aria-label="日付を消す">×</button>` : ''}</div></div>
+  const isChild = !!t.parentId;
+  const wb = (v, l) => `<button type="button" class="chip${(v === w || (v === 'date' && w === 'upcoming')) ? ' on' : ''}" data-a="sched" data-v="${v}">${l}</button>`;
+  let b = `<div class="fld"><span class="lb">タイトル</span><textarea class="dnotes" style="min-height:0" data-tf="title" rows="1" placeholder="タイトル">${esc(t.title)}</textarea></div>
+  <div class="fld"><textarea class="dnotes" data-tf="notes" rows="1" placeholder="メモ">${esc(t.notes)}</textarea></div>`;
+  if (!isChild) b += `<div class="fld"><span class="lb">いつ</span><div class="chips">${wb('today', '今日')}${wb('anytime', 'いつでも')}${wb('someday', 'いつか')}${w !== 'inbox' && w !== 'done' ? wb('inbox', 'Inbox に戻す') : ''}</div>
+    <div class="dline" style="margin-top:10px"><span class="k">日付を選ぶ</span><input type="date" class="dinp" data-a="when" value="${t.when || ''}">${t.when ? `<button type="button" class="x" data-a="whenclr" aria-label="日付を消す">×</button>` : ''}</div></div>
   ${deadlineField(t, td, 't')}
-  ${t.parentId ? '' : repeatField(t)}
-  ${par ? `<div class="fld"><span class="lb">親タスク</span><button type="button" class="lnk" style="padding:0" data-a="open" data-id="${par.id}">${esc(par.title)}</button></div>`
-        : `<div class="fld"><span class="lb">プロジェクト・エリア</span><select class="sel" data-a="place">${placeOptions(t)}</select></div>`}
-  <div class="fld"><span class="lb">録音</span><div class="audio" id="daudio">${t.audioId ? '<span class="k">読み込み中…</span>' : `<button type="button" class="rec" data-a="drec"><span class="dot"></span><span>録音</span></button>`}</div></div>
-  ${t.parentId ? '' : `<div class="sec"><span>子タスク</span><span>${ks.filter(k => k.completedAt).length}/${ks.length}</span></div>
+  ${repeatField(t)}
+  <div class="fld"><span class="lb">プロジェクト</span><div class="dline">${projectSelect(t.projectId)}${t.projectId && live(S.projects.get(t.projectId)) ? `<button type="button" class="lnk" data-a="proj" data-id="${t.projectId}">開く ›</button>` : ''}</div></div>
+  <div class="fld"><span class="lb">ラベル${!t.labelId && t.projectId && labelOf(t) ? '（プロジェクトのラベルを表示中）' : ''}</span>${labelSelect(t.labelId, 'tlabel')}</div>`;
+  else b += `<div class="fld"><span class="lb">親タスク（子タスクに日付は付けません）</span><button type="button" class="lnk" style="padding:0" data-a="open" data-id="${par.id}">${esc(par.title)}</button></div>`;
+  b += `<div class="fld"><span class="lb">録音</span><div class="audio" id="daudio">${t.audioId ? '<span class="k">読み込み中…</span>' : `<button type="button" class="rec" data-a="drec"><span class="dot"></span><span>録音</span></button>`}</div></div>`;
+  if (!isChild) b += `<div class="sec"><span>子タスク</span><span>${ks.filter(k => k.completedAt).length}/${ks.length}</span></div>
   ${ks.map(k => row(k, td, { child: true })).join('')}
-  <div class="subin"><input type="text" id="subadd" data-pid="${t.id}" placeholder="＋ 子タスクを追加" enterkeyhint="done"><button type="button" class="lnk" id="subbtn" data-a="subadd" hidden>追加</button></div>`}
-  <p class="pathline">いまの場所：${where}${t.completedAt ? '' : ''}</p>
-  <div class="btns"><button type="button" class="btn${t.completedAt ? '' : ' pri'}" data-a="check" data-id="${t.id}">${t.completedAt ? '未完了に戻す' : '完了にする'}</button>${t.repeat && !t.completedAt ? '<button type="button" class="btn" data-a="skiptask">この回をスキップ</button>' : ''}<button type="button" class="btn dan" data-a="deltask">${t.repeat ? '繰り返しごと削除' : '削除'}</button></div>`;
-  return { sub: (t.parentId ? '子タスク · ' : '') + where, title: t.title || '（無題）', small: true, body: b, after: v => { v.querySelectorAll('textarea').forEach(autosize); loadAudio(t); } };
+  <div class="subin"><input type="text" id="subadd" data-pid="${t.id}" placeholder="＋ 子タスクを追加" enterkeyhint="done"><button type="button" class="lnk" id="subbtn" data-a="subadd" hidden>追加</button></div>
+  ${ks.length ? `<p class="k" style="margin:8px 0 0">何日かに分けてやるなら、プロジェクトにすると子タスクごとに「いつ」を決められます。</p><div class="btns" style="padding-bottom:0"><button type="button" class="btn" data-a="toproject">プロジェクトに変える</button></div>` : ''}`;
+  b += `<div class="btns"><button type="button" class="btn${t.completedAt ? '' : ' pri'}" data-a="check" data-id="${t.id}">${t.completedAt ? '未完了に戻す' : '完了にする'}</button>${t.repeat && !t.completedAt && !isChild ? '<button type="button" class="btn" data-a="skiptask">この回をスキップ</button>' : ''}<button type="button" class="btn dan" data-a="deltask">${t.repeat && !isChild ? '繰り返しごと削除' : '削除'}</button></div>`;
+  return { sub: (isChild ? '子タスク · ' : '') + WHERE_JP[w], title: t.title || '（無題）', small: true, body: b, after: v => { v.querySelectorAll('textarea').forEach(autosize); loadAudio(t); } };
+}
+
+/* settings (gear) */
+function vSettings(td) {
+  const ls = [...S.labels.values()].filter(live).sort(byOrder);
+  const ps = [...S.projects.values()].filter(p => live(p) && !p.completedAt).sort(byOrder);
+  const le = S.meta.lastExport ? new Date(S.meta.lastExport) : null;
+  const pCount = p => tops().filter(t => t.projectId === p.id && active(t)).length;
+  const b = `<div class="sec"><span>ラベル</span><span>${ls.length}</span></div>
+  ${ls.map(l => `<button type="button" class="nrow" data-a="editlabel" data-id="${l.id}"><span class="nm">${labelTag(l)}</span><span class="nv">${tops().filter(t => active(t) && labelOf(t)?.id === l.id).length} ›</span></button>`).join('')}
+  <div class="btns"><button type="button" class="btn" data-a="newlabel">＋ ラベル</button></div>
+  <div class="sec"><span>プロジェクト</span><span>${ps.length}</span></div>
+  ${ps.map(p => `<button type="button" class="nrow" data-a="proj" data-id="${p.id}"><span class="nm">${esc(p.title)}</span><span class="nv">${badge(p.deadline, p.leadDays ?? S.meta.defaultLead, td)}${pCount(p)} ›</span></button>`).join('')}
+  <div class="btns"><button type="button" class="btn" data-a="newproj">＋ プロジェクト</button></div>
+  <div class="sec"><span>バックアップ</span><span></span></div>
+  <p class="k" style="margin:12px 0 0">最後の書き出し：${le ? `${le.getFullYear()}/${le.getMonth() + 1}/${le.getDate()}` : 'まだありません'}。データはこの iPhone の中だけにあります。</p>
+  <div class="fld"><span class="lb">バックアップのお知らせ（その日を過ぎて開いたときに表示）</span><div class="dline">
+  <select class="sel" data-a="bkplan">${Object.entries(BK_PLANS).map(([k, l]) => `<option value="${k}"${S.meta.backupPlan === k ? ' selected' : ''}>${l}</option>`).join('')}</select>
+  <label class="k" style="display:flex;align-items:center;gap:8px;min-height:44px"><input type="checkbox" data-a="bkaudio"${S.meta.backupAudio ? ' checked' : ''} style="width:20px;height:20px;accent-color:var(--ac)">録音も含める</label></div></div>
+  <div class="btns" style="padding-bottom:0"><button type="button" class="btn" data-a="bktest">いますぐお知らせを表示して試す</button></div>
+  <div class="btns"><button type="button" class="btn" data-a="export">書き出し</button><button type="button" class="btn" data-a="exportfull">録音も含めて書き出し</button><button type="button" class="btn" data-a="import">読み込み</button></div>
+  <div class="sec"><span>表示</span><span></span></div>
+  <div class="fld"><span class="lb">準備期間の初期値（締切の何日前から印を付けるか）</span>
+  <select class="sel" data-a="deflead">${LEADS.map(([n, l]) => `<option value="${n}"${S.meta.defaultLead === n ? ' selected' : ''}>${l}</option>`).join('')}${LEADS.some(l => l[0] === S.meta.defaultLead) ? '' : `<option selected value="${S.meta.defaultLead}">${S.meta.defaultLead}日前</option>`}<option value="custom">日数を指定…</option></select></div>
+  ${hasHomeBar() ? `<div class="fld"><span class="lb">フッターの位置</span><label style="display:flex;align-items:center;gap:10px;min-height:44px"><input type="checkbox" data-a="flush"${S.meta.footerFlush ? ' checked' : ''} style="width:20px;height:20px;accent-color:var(--ac)">画面の下端に寄せる（ホームバーに重ねる）</label></div>` : ''}
+  <p class="k" style="padding-top:16px">GTD v${VERSION}</p>`;
+  return { sub: 'ラベル・プロジェクト・バックアップ', title: '設定', body: b };
+}
+function vLabel(id) {
+  const l = S.labels.get(id); if (!live(l)) return null;
+  const warn = nearRose(l.color);
+  const b = `<div class="fld"><span class="lb">名前</span><input class="dnotes" data-lf="title" value="${esc(l.title)}" style="min-height:44px"></div>
+  <div class="fld"><span class="lb">色</span><div class="chips">${PRESETS.map(c => `<button type="button" class="sw${c.toLowerCase() === (l.color || '').toLowerCase() ? ' on' : ''}" data-a="lcolor" data-v="${c}" style="background:${c}" aria-label="${c}"></button>`).join('')}
+    <label class="sw cp" aria-label="好きな色を選ぶ"><input type="color" data-a="lcolorpick" value="${l.color || '#7aa7f0'}">＋</label></div>
+    <p class="k" style="margin:12px 0 4px">表示の見本（暗い背景でも読めるよう、明るさを自動で調整します）</p>
+    <div class="row" style="border-top:1px solid var(--ln)"><span class="cb"><i></i></span><div><div class="tt">タスクの例</div><div class="mt">${labelTag(l)}</div></div><span></span></div>
+    ${warn ? '<p class="k" style="color:var(--ac);margin-top:8px">この色は期限の印（ローズ）と見分けにくいかもしれません。</p>' : ''}</div>
+  <div class="btns"><button type="button" class="btn" data-a="lup">上へ</button><button type="button" class="btn" data-a="ldown">下へ</button><button type="button" class="btn dan" data-a="dellabel">削除</button></div>`;
+  return { sub: 'ラベル', title: l.title || 'ラベル', small: true, body: b };
 }
 function autosize(el) { if (!el) return; el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; }
 
@@ -428,11 +469,6 @@ async function toggleDone(id, rowEl) {
   if (inDetail) render(); else setTimeout(render, 900);
   toast(nx ? `完了にしました。次は ${mdw(nx.when)}` : '完了にしました', () => { [t, ...alsoKids].forEach(x => { x.completedAt = null; saveTask(x); }); if (nx) unspawn(t); saveTask(t); render(); });
 }
-function fixRepeatWhen(t) { // keep the occurrence date on a day that matches the rule
-  const td = today(); const from = t.when && t.when >= td ? t.when : td;
-  if (!(t.when && t.when >= td && repMatch(t.repeat, t.when)) || !t.when) t.when = repNext(t.repeat, from, true);
-  if (t.list === 'inbox' || t.list === 'someday') t.list = 'anytime';
-}
 function skipTask(id) {
   const t = S.tasks.get(id); const n = spawnNext(t); const d = now(); const all = [t, ...kids(id)];
   all.forEach(x => { x.deletedAt = d; saveTask(x); }); back();
@@ -444,78 +480,103 @@ function delTask(id) {
   back();
   toast('削除しました', () => { all.forEach(x => { x.deletedAt = null; saveTask(x); }); render(); });
 }
-function askLead(cur) {
-  const v = prompt('締切の何日前から印を付けますか？（日数）', cur || '');
+function askLead(c) {
+  const v = prompt('締切の何日前から印を付けますか？（日数）', c || '');
   if (v === null) return undefined; const n = parseInt(v, 10);
   return n > 0 && n < 1000 ? n : undefined;
 }
-async function askName(title, val = '') { const v = prompt(title, val); return v && v.trim() ? v.trim() : null; }
+function askName(title, val = '') { const v = prompt(title, val); return v && v.trim() ? v.trim() : null; }
+function createLabel() {
+  const n = askName('新しいラベルの名前（例：仕事、家、健康）'); if (!n) return null;
+  const used = new Set([...S.labels.values()].filter(live).map(l => l.color));
+  const l = { id: uid(), title: n, color: PRESETS.find(c => !used.has(c)) || PRESETS[S.labels.size % PRESETS.length], order: Date.now(), createdAt: now(), updatedAt: now(), deletedAt: null };
+  saveLabel(l); return l;
+}
+function createProject() {
+  const n = askName('新しいプロジェクトの名前'); if (!n) return null;
+  const p = newProject({ title: n }); saveProject(p); return p;
+}
+function promoteToProject(t) { // 子タスクを持つタスク → プロジェクト。子はプロジェクトのタスクになり、いつは未定（Inbox）
+  if (!confirm(`「${t.title}」をプロジェクトにします。子タスク${kids(t.id).length}件はプロジェクトのタスクになり、Inbox で「いつ」を決められるようになります。`)) return;
+  const p = newProject({ title: t.title, notes: t.notes, deadline: t.deadline, leadDays: t.leadDays, labelId: t.labelId });
+  saveProject(p);
+  kids(t.id).forEach(k => { k.parentId = null; k.projectId = p.id; k.list = 'inbox'; k.when = null; k.deadline = null; saveTask(k); });
+  t.deletedAt = now(); saveTask(t);
+  nav.stack[nav.stack.length - 1] = { v: 'project', id: p.id }; render('r');
+  toast('プロジェクトにしました');
+}
 
 document.addEventListener('click', async e => {
-  const el = e.target.closest('[data-a]'); if (!el || el.tagName === 'SELECT' || el.tagName === 'INPUT') return;
+  const el = e.target.closest('[data-a]'); if (!el || el.tagName === 'SELECT' || el.tagName === 'INPUT' || el.tagName === 'LABEL') return;
   const a = el.dataset.a, id = el.dataset.id, c = cur();
+  if (el.closest('.mt') && a === 'proj') e.stopPropagation();
   switch (a) {
     case 'back': back(); break;
+    case 'settings': go('settings'); break;
     case 'subadd': if (flushSub()) { render(); setTimeout(() => $('#subadd')?.focus(), 0); } break;
     case 'open': go('task', id); break;
     case 'check': toggleDone(id, el.closest('.row')); break;
     case 'fold': e.stopPropagation(); S.meta.collapsed[id] = !S.meta.collapsed[id]; saveMeta(); render(); break;
+    case 'anyfold': S.meta.anyOpen = !S.meta.anyOpen; saveMeta(); render(); break;
+    case 'filter': S.meta.filter = el.dataset.k ? { kind: el.dataset.k, id } : null; saveMeta(); render(); break;
     case 'proj': go('project', id); break;
-    case 'area': go('area', id); break;
-    case 'list': go('list', id); break;
-    case 'newproj': { const n = await askName('新しいプロジェクトの名前'); if (!n) break;
-      const p = { id: uid(), title: n, notes: '', areaId: el.dataset.area || null, deadline: null, leadDays: null, completedAt: null, order: Date.now(), createdAt: now(), updatedAt: now(), deletedAt: null };
-      await saveProject(p); go('project', p.id); break; }
-    case 'newarea': { const n = await askName('新しいエリアの名前（例：仕事、家、健康）'); if (!n) break;
-      await saveArea({ id: uid(), title: n, order: Date.now(), createdAt: now(), updatedAt: now(), deletedAt: null }); render(); break; }
-    case 'renproj': { const p = S.projects.get(c.id); const n = await askName('プロジェクト名', p.title); if (n) { p.title = n; await saveProject(p); render(); } break; }
-    case 'renarea': { const ar = S.areas.get(c.id); const n = await askName('エリア名', ar.title); if (n) { ar.title = n; await saveArea(ar); render(); } break; }
-    case 'moveup': case 'movedown': {
-      const as = [...S.areas.values()].filter(live).sort(byOrder); const i = as.findIndex(x => x.id === c.id); const j = a === 'moveup' ? i - 1 : i + 1;
-      if (j < 0 || j >= as.length) break; const o = as[i].order; as[i].order = as[j].order; as[j].order = o;
-      if (as[i].order === as[j].order) as[i].order += (a === 'moveup' ? -1 : 1);
-      await saveArea(as[i]); await saveArea(as[j]); toast(a === 'moveup' ? '上へ移動しました' : '下へ移動しました'); break; }
-    case 'delarea': { const ar = S.areas.get(c.id);
-      if (!confirm(`エリア「${ar.title}」を削除しますか？中のプロジェクトとタスクは消えず「エリアなし」になります。`)) break;
-      ar.deletedAt = now(); await saveArea(ar);
-      for (const p of S.projects.values()) if (p.areaId === ar.id) { p.areaId = null; await saveProject(p); }
-      for (const t of S.tasks.values()) if (t.areaId === ar.id) { t.areaId = null; if (t.list === 'inbox' && !t.projectId && !t.parentId) t.list = 'anytime'; await saveTask(t); }
+    case 'pick': go('pick', id); break;
+    case 'pickgo': { const ids = [...document.querySelectorAll('.pick input:checked')].map(x => x.value); if (!ids.length) { toast('タスクを選んでください'); break; }
+      ids.forEach(i => { const t = S.tasks.get(i); t.projectId = id; saveTask(t); }); back(); toast(`${ids.length}件をプロジェクトに追加しました`); break; }
+    case 'newproj': { const p = createProject(); if (p) go('project', p.id); break; }
+    case 'newlabel': { const l = createLabel(); if (l) go('label', l.id); break; }
+    case 'editlabel': go('label', id); break;
+    case 'lcolor': { const l = S.labels.get(c.id); l.color = el.dataset.v; await saveLabel(l); render(); break; }
+    case 'lup': case 'ldown': {
+      const ls = [...S.labels.values()].filter(live).sort(byOrder); const i = ls.findIndex(x => x.id === c.id); const j = a === 'lup' ? i - 1 : i + 1;
+      if (j < 0 || j >= ls.length) break; const o = ls[i].order; ls[i].order = ls[j].order; ls[j].order = o === ls[j].order ? o + (a === 'lup' ? -1 : 1) : o;
+      await saveLabel(ls[i]); await saveLabel(ls[j]); toast(a === 'lup' ? '上へ移動しました' : '下へ移動しました'); break; }
+    case 'dellabel': { const l = S.labels.get(c.id); if (!confirm(`ラベル「${l.title}」を削除しますか？付いていたタスクからはラベルが外れます（タスクは消えません）。`)) break;
+      l.deletedAt = now(); await saveLabel(l);
+      for (const t of S.tasks.values()) if (t.labelId === l.id) { t.labelId = null; saveTask(t); }
+      for (const p of S.projects.values()) if (p.labelId === l.id) { p.labelId = null; saveProject(p); }
+      if (S.meta.filter?.id === l.id) { S.meta.filter = null; saveMeta(); }
       back(); break; }
-    case 'doneproj': { const p = S.projects.get(c.id); const open = T().filter(t => t.projectId === p.id && active(t));
+    case 'renproj': { const p = S.projects.get(c.id); const n = askName('プロジェクト名', p.title); if (n) { p.title = n; await saveProject(p); render(); } break; }
+    case 'doneproj': { const p = S.projects.get(c.id); const open = tops().filter(t => t.projectId === p.id && active(t));
       if (open.length && !confirm(`未完了のタスクが${open.length}件あります。すべて完了にしてプロジェクトを終えますか？`)) break;
-      const ts = now(); open.forEach(t => { t.completedAt = ts; saveTask(t); }); p.completedAt = ts; await saveProject(p); back();
-      toast('プロジェクトを完了しました', () => { open.forEach(t => { t.completedAt = null; saveTask(t); }); p.completedAt = null; saveProject(p); render(); }); break; }
+      const ts = now(); const all = open.flatMap(t => [t, ...openKids(t.id)]); all.forEach(t => { t.completedAt = ts; saveTask(t); }); p.completedAt = ts; await saveProject(p);
+      if (S.meta.filter?.id === p.id) { S.meta.filter = null; saveMeta(); }
+      back(); toast('プロジェクトを完了しました', () => { all.forEach(t => { t.completedAt = null; saveTask(t); }); p.completedAt = null; saveProject(p); render(); }); break; }
     case 'reopenproj': { const p = S.projects.get(id); p.completedAt = null; await saveProject(p); render(); toast('プロジェクトを再開しました'); break; }
-    case 'delproj': { const p = S.projects.get(c.id); const ts = T().filter(t => t.projectId === p.id);
-      if (!confirm(`プロジェクト「${p.title}」と中のタスク${ts.length}件を削除しますか？`)) break;
-      const d = now(); p.deletedAt = d; await saveProject(p); ts.forEach(t => { t.deletedAt = d; saveTask(t); }); back();
-      toast('削除しました', () => { p.deletedAt = null; saveProject(p); ts.forEach(t => { t.deletedAt = null; saveTask(t); }); render(); }); break; }
-    case 'addto': openSheet({ projectId: id, list: 'anytime' }, S.projects.get(id).title + ' に追加'); break;
-    case 'addtoarea': openSheet({ areaId: id, list: 'anytime' }, S.areas.get(id).title + ' に追加'); break;
+    case 'delproj': { const p = S.projects.get(c.id); const ts = tops().filter(t => t.projectId === p.id);
+      const keep = confirm(`プロジェクト「${p.title}」を削除します。\n中のタスク${ts.length}件は残しますか？\n\nOK：タスクは残す（プロジェクトの印だけ外す）\nキャンセル：プロジェクトの削除をやめる`);
+      if (!keep) break;
+      const d = now(); p.deletedAt = d; await saveProject(p); ts.forEach(t => { t.projectId = null; saveTask(t); });
+      if (S.meta.filter?.id === p.id) { S.meta.filter = null; saveMeta(); }
+      back(); toast('削除しました', () => { p.deletedAt = null; saveProject(p); ts.forEach(t => { t.projectId = p.id; saveTask(t); }); render(); }); break; }
+    case 'addto': openSheet({ projectId: id }, S.projects.get(id).title + ' に追加（Inbox へ）'); break;
     case 'pdeadlineclr': { const p = S.projects.get(c.id); p.deadline = null; await saveProject(p); render(); break; }
     case 'sched': { const t = S.tasks.get(c.id); const v = el.dataset.v;
-      if (v === 'today') { t.when = today(); if (t.list === 'someday') t.list = 'anytime'; }
+      if (v === 'today') t.when = today(); // list stays: clearing the date later returns it where it was
       if (v === 'anytime') { t.when = null; t.list = 'anytime'; }
       if (v === 'someday') { t.when = null; t.list = 'someday'; }
-      if (v === 'inbox') { t.when = null; t.list = 'inbox'; t.projectId = null; t.areaId = null; kids(t.id).forEach(k => { k.projectId = null; k.areaId = null; saveTask(k); }); }
-      await saveTask(t); render(); toast({ today: '今日に入れました', anytime: '「いつでも」に入れました', someday: '「いつか」に入れました', inbox: 'Inbox に戻しました' }[v]); break; }
-    case 'whenclr': { const t = S.tasks.get(c.id); t.when = null; await saveTask(t); render(); break; }
+      if (v === 'inbox') { t.when = null; t.list = 'inbox'; }
+      if (t.repeat && v !== 'today') t.repeat = null;
+      await saveTask(t); render(); toast({ today: '今日に入れました', anytime: '「いつでも」に入れました（今日の下段）', someday: '「いつか」に入れました', inbox: 'Inbox に戻しました' }[v]); break; }
+    case 'whenclr': { const t = S.tasks.get(c.id); t.when = null; t.repeat = null; await saveTask(t); render(); break; }
     case 'tdeadlineclr': { const t = S.tasks.get(c.id); t.deadline = null; await saveTask(t); render(); break; }
     case 'deltask': delTask(c.id); break;
     case 'skiptask': skipTask(c.id); break;
+    case 'toproject': promoteToProject(S.tasks.get(c.id)); break;
     case 'repday': { const t = S.tasks.get(c.id); const v = +el.dataset.v; const ds = t.repeat.days;
       if (ds.includes(v)) { if (ds.length > 1) ds.splice(ds.indexOf(v), 1); } else ds.push(v);
       fixRepeatWhen(t); await saveTask(t); render(); break; }
     case 'drec': startDetailRec(c.id); break;
     case 'export': exportData(false); break;
-    case 'bktest': checkBackup(true); break;
     case 'exportfull': exportData(true); break;
+    case 'bktest': checkBackup(true); break;
     case 'import': $('#importfile').click(); break;
   }
 });
 document.addEventListener('change', async e => {
   const el = e.target; const a = el.dataset.a; if (!a) return; const c = cur();
-  if (a === 'when') { const t = S.tasks.get(c.id); t.when = el.value || null; if (t.when && t.list === 'someday') t.list = 'anytime'; await saveTask(t); render(); }
+  if (a === 'when') { const t = S.tasks.get(c.id); t.when = el.value || null; await saveTask(t); render(); if (t.when) toast(t.when > today() ? `予定（${mdw(t.when)}）に入れました` : '今日に入れました'); }
   if (a === 'tdeadline' || a === 'pdeadline') { const x = a[0] === 't' ? S.tasks.get(c.id) : S.projects.get(c.id); x.deadline = el.value || null; await (a[0] === 't' ? saveTask(x) : saveProject(x)); render(); }
   if (a === 'tlead' || a === 'plead') {
     const x = a[0] === 't' ? S.tasks.get(c.id) : S.projects.get(c.id);
@@ -523,16 +584,9 @@ document.addEventListener('change', async e => {
     else x.leadDays = el.value === '' ? null : +el.value;
     await (a[0] === 't' ? saveTask(x) : saveProject(x)); render();
   }
-  if (a === 'place') {
-    const t = S.tasks.get(c.id); const v = el.value;
-    t.projectId = v.startsWith('p:') ? v.slice(2) : null;
-    t.areaId = v.startsWith('a:') ? v.slice(2) : (t.projectId ? (S.projects.get(t.projectId).areaId || null) : null);
-    if ((t.projectId || t.areaId) && t.list === 'inbox') t.list = 'anytime';
-    await saveTask(t); kids(t.id).forEach(k => { k.projectId = t.projectId; k.areaId = t.areaId; saveTask(k); }); render();
-  }
-  if (a === 'parea') { const p = S.projects.get(c.id); p.areaId = el.value || null; await saveProject(p);
-    T().filter(t => t.projectId === p.id).forEach(t => { t.areaId = p.areaId; saveTask(t); }); render(); }
-  if (a === 'bkplan') { S.meta.backupPlan = el.value; S.meta.backupSnooze = null; await saveMeta(); checkBackup(); }
+  if (a === 'tproj') { const t = S.tasks.get(c.id); let v = el.value; if (v === '__new') { const p = createProject(); v = p ? p.id : t.projectId; } t.projectId = v || null; await saveTask(t); render(); }
+  if (a === 'tlabel' || a === 'plabel') { const x = a === 'tlabel' ? S.tasks.get(c.id) : S.projects.get(c.id); let v = el.value; if (v === '__new') { const l = createLabel(); v = l ? l.id : x.labelId; } x.labelId = v || null; await (a === 'tlabel' ? saveTask(x) : saveProject(x)); render(); }
+  if (a === 'lcolorpick') { const l = S.labels.get(c.id); l.color = el.value; await saveLabel(l); render(); }
   if (a === 'rep' || a === 'repdom') {
     const t = S.tasks.get(c.id); const base = t.when || today(); const d = parseD(base);
     if (a === 'repdom') t.repeat.dom = el.value === 'last' ? 'last' : +el.value;
@@ -542,6 +596,7 @@ document.addEventListener('change', async e => {
     await saveTask(t); render(); if (t.repeat) toast(`次の回：${mdw(t.when)}`);
   }
   if (a === 'flush') { S.meta.footerFlush = el.checked; await saveMeta(); applyLayout(); }
+  if (a === 'bkplan') { S.meta.backupPlan = el.value; S.meta.backupSnooze = null; await saveMeta(); checkBackup(); }
   if (a === 'bkaudio') { S.meta.backupAudio = el.checked; await saveMeta(); }
   if (a === 'deflead') { if (el.value === 'custom') { const n = askLead(S.meta.defaultLead); if (n !== undefined) S.meta.defaultLead = n; } else S.meta.defaultLead = +el.value; await saveMeta(); render(); }
 });
@@ -551,9 +606,10 @@ document.addEventListener('input', e => {
   if (el.id === 'subadd') $('#subbtn').hidden = !el.value.trim();
   if (el.dataset.tf) { autosize(el); const t = S.tasks.get(cur().id); t[el.dataset.tf] = el.value; if (el.dataset.tf === 'title') $('#hdr .h1').textContent = el.value || '（無題）'; clearTimeout(typeTimer); typeTimer = setTimeout(() => saveTask(t), 300); }
   if (el.dataset.pf) { autosize(el); const p = S.projects.get(cur().id); p.notes = el.value; clearTimeout(typeTimer); typeTimer = setTimeout(() => saveProject(p), 300); }
+  if (el.dataset.lf) { const l = S.labels.get(cur().id); l.title = el.value; $('#hdr .h1').textContent = el.value || 'ラベル'; clearTimeout(typeTimer); typeTimer = setTimeout(() => saveLabel(l), 300); }
 });
 document.addEventListener('keydown', e => {
-  if (e.target.dataset?.tf === 'title' && e.key === 'Enter' && !ime(e)) { e.preventDefault(); e.target.blur(); }
+  if ((e.target.dataset?.tf === 'title' || e.target.dataset?.lf) && e.key === 'Enter' && !ime(e)) { e.preventDefault(); e.target.blur(); }
   if (e.target.id === 'subadd' && e.key === 'Enter' && !ime(e)) {
     e.preventDefault(); if (flushSub()) { render(); setTimeout(() => $('#subadd')?.focus(), 0); }
   }
@@ -606,14 +662,21 @@ const DRAFT = 'gtd-draft';
 let afterRec = null; // run once the recorder has finished writing the clip
 function openSheet(ctx = {}, label = 'Inbox に追加', mode = 'text') {
   sheetCtx = ctx; sheetCount = 0; const l = $('#sdest'); clearTimeout(l._t); l.textContent = label; l.dataset.base = label; l.style.color = '';
-  const inbox = !Object.keys(ctx).length; // the draft belongs to Inbox capture only
+  const inbox = !ctx.projectId; // the draft belongs to plain Inbox capture only
   const d = inbox ? JSON.parse(localStorage.getItem(DRAFT) || '{}') : {};
   $('#stitle').value = d.title || ''; $('#snotes').value = d.notes || ''; autosize($('#snotes'));
-  resetRecUI(); sheetClip = null; $('#sclip').hidden = true;
+  resetRecUI(); sheetClip = null; $('#sclip').hidden = true; sheetLabels();
   $('#sheetwrap').hidden = false; $('#sheet').style.transform = '';
   if (mode === 'voice') sheetToggleRec(); else $('#stitle').focus();
   fitSheet();
 }
+function sheetLabels() { // optional label at capture time
+  const ls = [...S.labels.values()].filter(live).sort(byOrder), box = $('#slabels');
+  box.hidden = !ls.length;
+  box.innerHTML = ls.map(l => `<button type="button" class="fc${sheetCtx.labelId === l.id ? ' on' : ''}" data-sl="${l.id}"><i style="background:${showColor(l.color)}"></i>${esc(l.title)}</button>`).join('');
+}
+$('#slabels').addEventListener('pointerdown', e => e.preventDefault()); // keep the keyboard up
+$('#slabels').addEventListener('click', e => { const b = e.target.closest('[data-sl]'); if (!b) return; sheetCtx = { ...sheetCtx, labelId: sheetCtx.labelId === b.dataset.sl ? null : b.dataset.sl }; sheetLabels(); });
 function resetRecUI() { $('#srec').classList.remove('on'); $('#srect').textContent = '録音'; }
 function closeSheet() {
   if (typeof stt !== "undefined" && stt) stt.abort();
@@ -621,7 +684,7 @@ function closeSheet() {
   finishClose();
 }
 function finishClose() {
-  if (!Object.keys(sheetCtx).length) localStorage.setItem(DRAFT, JSON.stringify({ title: $('#stitle').value, notes: $('#snotes').value }));
+  if (!sheetCtx.projectId) localStorage.setItem(DRAFT, JSON.stringify({ title: $('#stitle').value, notes: $('#snotes').value }));
   if (sheetClip) saveFromSheet(true); // don't lose a recording: save it as a task
   document.activeElement?.blur(); $('#sheetwrap').hidden = true;
 }
@@ -629,7 +692,7 @@ async function saveFromSheet(closing) {
   let title = $('#stitle').value.trim(); const notes = $('#snotes').value.trim();
   if (!title && !notes && !sheetClip) return false;
   const clip = sheetClip; sheetClip = null; $('#sclip').hidden = true; $('#stitle').value = ''; $('#snotes').value = ''; autosize($('#snotes'));
-  if (!Object.keys(sheetCtx).length) localStorage.removeItem(DRAFT);
+  if (!sheetCtx.projectId) localStorage.removeItem(DRAFT);
   let audioId = null;
   if (clip) { audioId = await storeAudio(clip); if (!title) { const d = new Date(); title = `音声メモ ${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`; } }
   if (!title) title = notes.split('\n')[0].slice(0, 40);
@@ -741,7 +804,7 @@ window.visualViewport?.addEventListener('scroll', fitSheet);
 const b64 = blob => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
 async function exportData(withAudio) {
   const data = { app: 'gtd', format: 1, version: VERSION, exportedAt: now(),
-    tasks: [...S.tasks.values()], projects: [...S.projects.values()], areas: [...S.areas.values()], settings: S.meta, audio: [] };
+    tasks: [...S.tasks.values()], projects: [...S.projects.values()], labels: [...S.labels.values()], settings: S.meta, audio: [] };
   if (withAudio) for (const a of await getAll('audio')) data.audio.push({ ...a, blob: undefined, dataURL: await b64(a.blob) });
   const d = new Date(); const name = `gtd-backup-${dstr(d)}${withAudio ? '-full' : ''}.json`;
   const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
@@ -767,18 +830,19 @@ $('#importfile').addEventListener('change', async e => {
   const n = data.tasks.filter(t => !t.deletedAt).length;
   if (!confirm(`${new Date(data.exportedAt).toLocaleString('ja-JP')} のバックアップ（タスク${n}件）を読み込みます。今のデータはすべて置き換わります。よろしいですか？`)) return;
   const keepAudio = !data.audio?.length;
-  const stores = keepAudio ? ['tasks', 'projects', 'areas', 'meta'] : ['tasks', 'projects', 'areas', 'meta', 'audio'];
+  const stores = keepAudio ? ['tasks', 'projects', 'areas', 'labels', 'meta'] : ['tasks', 'projects', 'areas', 'labels', 'meta', 'audio'];
   const audio = [];
   for (const a of data.audio || []) { const blob = await (await fetch(a.dataURL)).blob(); const { dataURL, ...rest } = a; audio.push({ ...rest, blob }); }
   await new Promise((res, rej) => {
     const t = db.transaction(stores, 'readwrite');
     stores.forEach(s => t.objectStore(s).clear());
     data.tasks.forEach(x => t.objectStore('tasks').put(x)); (data.projects || []).forEach(x => t.objectStore('projects').put(x));
-    (data.areas || []).forEach(x => t.objectStore('areas').put(x)); t.objectStore('meta').put({ ...S.meta, ...(data.settings || {}), id: 'settings' });
+    (data.areas || []).forEach(x => t.objectStore('areas').put(x)); (data.labels || []).forEach(x => t.objectStore('labels').put(x));
+    t.objectStore('meta').put({ ...S.meta, ...(data.settings || {}), schema: data.labels ? 2 : 1, filter: null, id: 'settings' });
     audio.forEach(x => t.objectStore('audio').put(x));
     t.oncomplete = res; t.onerror = () => rej(t.error);
   });
-  await loadAll(); nav.stack = []; render(); toast('読み込みました' + (keepAudio ? '（録音は今のものを残しました）' : ''));
+  await loadAll(); await migrate(); nav.stack = []; render(); toast('読み込みました' + (keepAudio ? '（録音は今のものを残しました）' : ''));
 });
 
 /* ---------- backup reminder (no notifications: shown when the app is opened after the due day) ---------- */
@@ -812,15 +876,28 @@ function applyLayout() { document.documentElement.classList.toggle('flush', !!S.
 
 /* ---------- boot ---------- */
 async function loadAll() {
-  const [ts, ps, as, ms] = await Promise.all(['tasks', 'projects', 'areas', 'meta'].map(getAll));
-  S.tasks = new Map(ts.map(x => [x.id, x])); S.projects = new Map(ps.map(x => [x.id, x])); S.areas = new Map(as.map(x => [x.id, x]));
-  const m = ms.find(x => x.id === 'settings'); if (m) S.meta = { collapsed: {}, ...m };
+  const [ts, ps, ls, ms] = await Promise.all(['tasks', 'projects', 'labels', 'meta'].map(getAll));
+  S.tasks = new Map(ts.map(x => [x.id, x])); S.projects = new Map(ps.map(x => [x.id, x])); S.labels = new Map(ls.map(x => [x.id, x]));
+  const m = ms.find(x => x.id === 'settings'); if (m) S.meta = { collapsed: {}, schema: 1, ...m };
+}
+// v0.1 → v0.2: エリア → ラベル; where a task sat stays the same; subtasks lose dates
+async function migrate() {
+  if ((S.meta.schema || 1) >= 2) return;
+  const areas = (await getAll('areas')).filter(live).sort(byOrder);
+  areas.forEach((a, i) => saveLabel({ id: a.id, title: a.title, color: PRESETS[i % PRESETS.length], order: a.order, createdAt: a.createdAt, updatedAt: now(), deletedAt: null }));
+  for (const p of S.projects.values()) if (p.areaId !== undefined) { p.labelId = p.areaId || null; delete p.areaId; saveProject(p); }
+  for (const t of S.tasks.values()) {
+    if (t.areaId !== undefined) { t.labelId = t.parentId ? null : (t.areaId || null); delete t.areaId; }
+    if (t.parentId) { t.when = null; t.deadline = null; t.repeat = null; t.projectId = null; t.labelId = null; }
+    saveTask(t);
+  }
+  S.meta.schema = 2; await saveMeta();
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden && flushSub()) render(); if (!document.hidden) { if (today() !== lastDay) render(); checkBackup(); } });
 setInterval(() => { if (!document.hidden && today() !== lastDay) render(); }, 60000);
 
 (async () => {
-  try { db = await openDB(); await loadAll(); }
+  try { db = await openDB(); await loadAll(); await migrate(); }
   catch (e) { document.body.innerHTML = '<p style="padding:40px 16px">データを開けませんでした。プライベートブラウズでは使えません。</p>'; return; }
   if (!S.meta.since) { S.meta.since = today(); saveMeta(); }
   rollover(today()); applyLayout();
