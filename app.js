@@ -1,7 +1,7 @@
 /* GTD — local-only PWA (IndexedDB). No build step. */
 'use strict';
 (() => {
-const VERSION = '0.3.7';
+const VERSION = '0.4.0';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -261,7 +261,8 @@ function row(t, td, o = {}) {
   if (t.notes) meta.push('<span>メモ</span>');
   if (t.audioId) meta.push('<span>● 録音</span>');
   const done = !!t.completedAt;
-  return `<div class="row${o.child ? ' ch' : ''}" data-id="${t.id}">
+  return `<div class="row${o.child ? ' ch' : ''}" data-id="${t.id}"${o.g && !o.child ? ` data-g="${o.g}" data-dir="${o.dir || 'asc'}"` : ''}>
+    <button type="button" class="rdel" data-a="rowdel" tabindex="-1">削除</button>
     <button type="button" class="cb${done ? ' on' : ''}" data-a="check" data-id="${t.id}" aria-label="${done ? '未完了に戻す' : '完了'}"><i></i></button>
     <div class="rb" data-a="open" data-id="${t.id}"><div class="tt${done ? ' dn' : ''}">${esc(t.title) || '<span class="k">（無題）</span>'}</div>${meta.length ? `<div class="mt">${meta.join('')}</div>` : ''}</div>
     <span>${done || t.parentId ? '' : badge(t.deadline, lead(t), td)}</span></div>`;
@@ -269,32 +270,33 @@ function row(t, td, o = {}) {
 function nested(list, td, o = {}) {
   return list.map(t => {
     let h = row(t, td, { ...o, nest: true });
-    if (!S.meta.collapsed[t.id]) h += openKids(t.id).sort(byOrder).map(k => row(k, td, { child: true })).join('');
+    if (!S.meta.collapsed[t.id]) h += openKids(t.id).sort(byOrder).map(k => row(k, td, { child: true, g: null })).join('');
     return h;
   }).join('');
 }
 const byOrder = (a, b) => (a.order ?? 0) - (b.order ?? 0);
 const byNewest = (a, b) => b.createdAt.localeCompare(a.createdAt);
+const byOrderDesc = (a, b) => (b.order ?? 0) - (a.order ?? 0); // newest first, until moved by hand
 const empty = m => `<p class="empty">${m}</p>`;
 const fNote = () => S.meta.filter ? '（絞り込み中）' : '';
 
 function vInbox(td) {
-  const l = listOf('inbox', td).sort(byNewest);
-  return { sub: 'いつやるか未定' + fNote(), title: 'Inbox', count: l.length, body: l.length ? nested(l, td) : empty('Inbox は空です。<br>右下の＋で、思いついたことを入れましょう。') };
+  const l = listOf('inbox', td).sort(byOrderDesc);
+  return { sub: 'いつやるか未定' + fNote(), title: 'Inbox', count: l.length, body: l.length ? nested(l, td, { g: 'inbox', dir: 'desc' }) : empty('Inbox は空です。<br>右下の＋で、思いついたことを入れましょう。') };
 }
 function vToday(td) {
   const d = new Date();
   const l = listOf('today', td);
   const od = l.filter(t => t.deadline && t.deadline < td).sort((a, b) => a.deadline.localeCompare(b.deadline));
-  const dt = l.filter(t => t.deadline === td);
-  const rest = l.filter(t => !od.includes(t) && !dt.includes(t)).sort(byOrder);
+  const dt = [];
+  const rest = l.filter(t => !od.includes(t)).sort(byOrder);
   const any = listOf('anytime', td).sort(byOrder);
   let b = '';
   if (od.length) b += `<div class="sec r"><span>期限切れ</span><span>${od.length}</span></div>` + nested(od, td);
-  if (dt.length || rest.length) b += `<div class="sec"><span>今日やる</span><span>${dt.length + rest.length}</span></div>` + nested([...dt, ...rest], td);
+  if (dt.length || rest.length) b += `<div class="sec"><span>今日やる</span><span>${dt.length + rest.length}</span></div>` + nested(rest, td, { g: 'today' });
   if (!l.length) b += empty('今日やることはありません。');
   b += `<button type="button" class="sec any" data-a="anyfold" aria-expanded="${S.meta.anyOpen ? 'true' : 'false'}"><span>いつでも（手が空いたら）${S.meta.anyOpen ? '▾' : '▸'}</span><span>${any.length}</span></button>`;
-  if (S.meta.anyOpen) b += any.length ? nested(any, td) : `<p class="k" style="padding:12px 0">日を決めずに、やると決めたものがここに入ります。</p>`;
+  if (S.meta.anyOpen) b += any.length ? nested(any, td, { g: 'anytime' }) : `<p class="k" style="padding:12px 0">日を決めずに、やると決めたものがここに入ります。</p>`;
   return { sub: `${d.getMonth() + 1}月${d.getDate()}日 ${WD[d.getDay()]}曜日` + fNote(), title: '今日', count: l.length, body: b };
 }
 function vUpcoming(td) {
@@ -305,13 +307,13 @@ function vUpcoming(td) {
     if (k <= lim) { g = k; lab = (k === addDays(td, 1) ? '明日 ' : '') + mdw(k); }
     else { const d = parseD(k); g = k.slice(0, 7); lab = `${d.getFullYear()}年${d.getMonth() + 1}月`; }
     if (g !== last) { b += `<div class="sec"><span>${lab}</span><span></span></div>`; last = g; }
-    b += nested([t], td, { whenDate: k > lim });
+    b += nested([t], td, { whenDate: k > lim, g: 'd' + k });
   }
   return { sub: 'やる日が決まっている' + fNote(), title: '予定', count: l.length, body: b || empty('先の予定はありません。<br>タスクの「いつ」で日付を選ぶとここに並びます。') };
 }
 function vSomeday(td) {
-  const l = listOf('someday', td).sort(byNewest);
-  return { sub: 'やるかもしれない' + fNote(), title: 'いつか', count: l.length, body: l.length ? nested(l, td) : empty('「いつか」にしたものがここに並びます。') };
+  const l = listOf('someday', td).sort(byOrderDesc);
+  return { sub: 'やるかもしれない' + fNote(), title: 'いつか', count: l.length, body: l.length ? nested(l, td, { g: 'someday', dir: 'desc' }) : empty('「いつか」にしたものがここに並びます。') };
 }
 function vDone(td) {
   const l = T().filter(t => t.completedAt && (!t.parentId || !S.tasks.get(t.parentId)?.completedAt) && passFilter(t.parentId ? S.tasks.get(t.parentId) || t : t));
@@ -363,7 +365,7 @@ function projectSelect(sel) {
 function deadlineField(x, td, kind) {
   const ld = x.leadDays;
   return `<div class="fld"><span class="lb">締切</span><div class="dline">
-    <input type="date" class="dinp" data-a="${kind}deadline" value="${x.deadline || ''}">${x.deadline ? `<button type="button" class="x" data-a="${kind}deadlineclr" aria-label="締切を消す">×</button>${badge(x.deadline, ld ?? S.meta.defaultLead, td)}` : ''}</div>
+    <button type="button" class="dinp" data-a="datepick" data-k="${kind}deadline" data-v="${x.deadline || ''}">${x.deadline ? mdw(x.deadline) : '日付を選ぶ'}</button>${x.deadline ? `<button type="button" class="x" data-a="${kind}deadlineclr" aria-label="締切を消す">×</button>${badge(x.deadline, ld ?? S.meta.defaultLead, td)}` : ''}</div>
     ${x.deadline ? `<div class="dline" style="margin-top:10px"><span class="k">印を付けるのは</span><select class="sel" data-a="${kind}lead">
       <option value=""${ld == null ? ' selected' : ''}>初期値（${leadLabel(S.meta.defaultLead)}）</option>
       ${LEADS.map(([n, l]) => `<option value="${n}"${ld === n ? ' selected' : ''}>${l}</option>`).join('')}
@@ -389,7 +391,7 @@ function vTask(id, td) {
   let b = `<div class="fld"><span class="lb">タイトル</span><textarea class="dnotes" style="min-height:0" data-tf="title" rows="1" placeholder="タイトル">${esc(t.title)}</textarea></div>
   <div class="fld"><textarea class="dnotes" data-tf="notes" rows="1" placeholder="メモ">${esc(t.notes)}</textarea></div>`;
   if (!isChild) b += `<div class="fld"><span class="lb">いつ</span><div class="chips">${wb('today', '今日')}${wb('anytime', 'いつでも')}${wb('someday', 'いつか')}${w !== 'inbox' && w !== 'done' ? wb('inbox', 'Inbox に戻す') : ''}</div>
-    <div class="dline" style="margin-top:10px"><span class="k">日付を選ぶ</span><input type="date" class="dinp" data-a="when" value="${t.when || ''}">${t.when ? `<button type="button" class="x" data-a="whenclr" aria-label="日付を消す">×</button>` : ''}</div></div>
+    <div class="dline" style="margin-top:10px"><span class="k">日付を選ぶ</span><button type="button" class="dinp" data-a="datepick" data-k="when" data-v="${t.when || ''}">${t.when ? mdw(t.when) : '日付を選ぶ'}</button>${t.when ? `<button type="button" class="x" data-a="whenclr" aria-label="日付を消す">×</button>` : ''}</div></div>
   ${deadlineField(t, td, 't')}
   ${repeatField(t)}
   <div class="fld"><span class="lb">プロジェクト</span><div class="dline">${projectSelect(t.projectId)}${t.projectId && live(S.projects.get(t.projectId)) ? `<button type="button" class="lnk" data-a="proj" data-id="${t.projectId}">開く ›</button>` : ''}</div></div>
@@ -532,6 +534,8 @@ document.addEventListener('click', async e => {
   if (el.closest('.mt') && a === 'proj') e.stopPropagation();
   switch (a) {
     case 'back': back(); break;
+    case 'datepick': openDatePick(el.dataset.k, el.dataset.v); break;
+    case 'rowdel': { const r = el.closest('.row'); closeSwipe(); delTask(r.dataset.id); render(); break; }
     case 'settings': go('settings'); break;
     case 'subadd': if (flushSub()) { render(); setTimeout(() => $('#subadd')?.focus(), 0); } break;
     case 'open': go('task', id); break;
@@ -602,8 +606,6 @@ document.addEventListener('click', async e => {
 });
 document.addEventListener('change', async e => {
   const el = e.target; const a = el.dataset.a; if (!a) return; const c = cur();
-  if (a === 'when') { const t = S.tasks.get(c.id); t.when = el.value || null; await saveTask(t); render(); if (t.when) toast(t.when > today() ? `予定（${mdw(t.when)}）に入れました` : '今日に入れました'); }
-  if (a === 'tdeadline' || a === 'pdeadline') { const x = a[0] === 't' ? S.tasks.get(c.id) : S.projects.get(c.id); x.deadline = el.value || null; await (a[0] === 't' ? saveTask(x) : saveProject(x)); render(); }
   if (a === 'tlead' || a === 'plead') {
     const x = a[0] === 't' ? S.tasks.get(c.id) : S.projects.get(c.id);
     if (el.value === 'custom') { const n = askLead(x.leadDays); if (n !== undefined) x.leadDays = n; }
@@ -627,6 +629,38 @@ document.addEventListener('change', async e => {
   if (a === 'bkaudio') { S.meta.backupAudio = el.checked; await saveMeta(); }
   if (a === 'deflead') { if (el.value === 'custom') { const n = askLead(S.meta.defaultLead); if (n !== undefined) S.meta.defaultLead = n; } else S.meta.defaultLead = +el.value; await saveMeta(); render(); }
 });
+async function setDate(a, v) {
+  const c = cur();
+  if (a === 'when') { const t = S.tasks.get(c.id); t.when = v || null; await saveTask(t); render(); if (t.when) toast(t.when > today() ? `予定（${mdw(t.when)}）に入れました` : '今日に入れました'); }
+  if (a === 'tdeadline' || a === 'pdeadline') { const x = a[0] === 't' ? S.tasks.get(c.id) : S.projects.get(c.id); x.deadline = v || null; await (a[0] === 't' ? saveTask(x) : saveProject(x)); render(); }
+}
+/* ---------- own date picker: tap a day to select, ✓ to set (the iOS one closes on the first tap) ---------- */
+const DP = { k: null, sel: null, ym: null };
+function openDatePick(k, v) {
+  DP.k = k; DP.sel = v || null; const b = parseD(v || today()); DP.ym = [b.getFullYear(), b.getMonth()];
+  let w = $('#dp'); if (!w) { w = document.createElement('div'); w.id = 'dp'; w.className = 'dp'; document.body.appendChild(w); }
+  drawDatePick(); w.hidden = false;
+}
+function drawDatePick() {
+  const [y, m] = DP.ym, td = today(), first = new Date(y, m, 1), n = new Date(y, m + 1, 0).getDate();
+  let cells = '';
+  for (let i = 0; i < first.getDay(); i++) cells += '<span></span>';
+  for (let d = 1; d <= n; d++) { const s = dstr(new Date(y, m, d)), wd = (first.getDay() + d - 1) % 7;
+    cells += `<button type="button" class="dd${s === DP.sel ? ' on' : ''}${s === td ? ' td' : ''}${wd === 0 ? ' sun' : ''}" data-dp="day" data-v="${s}">${d}</button>`; }
+  $('#dp').innerHTML = `<div class="dpbg" data-dp="cancel"></div><div class="dpbox" role="dialog" aria-label="日付を選ぶ">
+    <div class="dph"><button type="button" class="dpn" data-dp="prev" aria-label="前の月">‹</button><span>${y}年${m + 1}月</span><button type="button" class="dpn" data-dp="next" aria-label="次の月">›</button></div>
+    <div class="dpw">${WD.map(w => `<span>${w}</span>`).join('')}</div><div class="dpg">${cells}</div>
+    <div class="dpf"><span class="k">${DP.sel ? mdw(DP.sel) : '日付を選んでください'}</span><button type="button" class="lnk" data-dp="today">今日</button><button type="button" class="btn" data-dp="cancel">キャンセル</button><button type="button" class="btn pri dpok" data-dp="ok" aria-label="決定"${DP.sel ? '' : ' disabled'}>✓</button></div></div>`;
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-dp]'); if (!b) return; e.stopPropagation();
+  const a = b.dataset.dp;
+  if (a === 'prev' || a === 'next') { let [y, m] = DP.ym; m += a === 'prev' ? -1 : 1; if (m < 0) { m = 11; y--; } if (m > 11) { m = 0; y++; } DP.ym = [y, m]; drawDatePick(); }
+  if (a === 'day') { DP.sel = b.dataset.v; drawDatePick(); }
+  if (a === 'today') { DP.sel = today(); const d = new Date(); DP.ym = [d.getFullYear(), d.getMonth()]; drawDatePick(); }
+  if (a === 'cancel') $('#dp').hidden = true;
+  if (a === 'ok' && DP.sel) { $('#dp').hidden = true; setDate(DP.k, DP.sel); }
+}, true);
 let typeTimer;
 document.addEventListener('input', e => {
   const el = e.target;
@@ -800,6 +834,66 @@ $('#sheet').addEventListener('focusout', () => setTimeout(fitSheet, 0));
 window.visualViewport?.addEventListener('resize', fitSheet);
 window.addEventListener('resize', () => { if (cur().v === 'settings') render(); });
 window.visualViewport?.addEventListener('scroll', fitSheet);
+
+/* ---------- list gestures: swipe left = delete button, long-press + drag = reorder ---------- */
+const DELW = 80; let swOpen = null, gst = null, eatClick = false;
+function setSwipe(r, x) { r.style.setProperty('--sx', x + 'px'); r.style.setProperty('--sw', -x + 'px'); r.classList.toggle('swp', x < 0); }
+function closeSwipe() { if (swOpen) { swOpen.classList.add('snap'); setSwipe(swOpen, 0); swOpen = null; } }
+document.addEventListener('click', e => { if (eatClick) { eatClick = false; e.stopPropagation(); e.preventDefault(); return; }
+  if (swOpen && !e.target.closest('.rdel')) { closeSwipe(); e.stopPropagation(); e.preventDefault(); } }, true);
+document.addEventListener('touchstart', e => {
+  const r = e.target.closest('#view .row[data-id]'); if (!r || e.touches.length > 1 || e.target.closest('.rdel')) { gst = null; return; }
+  const p = e.touches[0];
+  gst = { r, x0: p.clientX, y0: p.clientY, mode: null, base: swOpen === r ? -DELW : 0, timer: null };
+  if (swOpen && swOpen !== r) closeSwipe();
+  if (r.dataset.g) gst.timer = setTimeout(() => startDrag(p.clientY), 380);
+}, { passive: true });
+document.addEventListener('touchmove', e => {
+  if (!gst) return; const p = e.touches[0], dx = p.clientX - gst.x0, dy = p.clientY - gst.y0;
+  if (!gst.mode) {
+    if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) { gst.mode = 'swipe'; clearTimeout(gst.timer); gst.r.classList.remove('snap'); }
+    else if (Math.abs(dy) > 10) { gst.mode = 'scroll'; clearTimeout(gst.timer); }
+  }
+  if (gst.mode === 'swipe') { e.preventDefault(); setSwipe(gst.r, Math.max(-DELW, Math.min(0, gst.base + dx))); }
+  if (gst.mode === 'drag') { e.preventDefault(); moveDrag(p.clientY); }
+}, { passive: false });
+function endGesture() {
+  if (!gst) return; clearTimeout(gst.timer); const g = gst; gst = null;
+  if (g.mode === 'swipe') { eatClick = true; setTimeout(() => eatClick = false, 60);
+    const x = parseFloat(g.r.style.getPropertyValue('--sx')) || 0; g.r.classList.add('snap');
+    if (x < -DELW / 2) { setSwipe(g.r, -DELW); swOpen = g.r; } else { setSwipe(g.r, 0); if (swOpen === g.r) swOpen = null; } }
+  if (g.mode === 'drag') { eatClick = true; setTimeout(() => eatClick = false, 60); endDrag(); }
+}
+document.addEventListener('touchend', endGesture); document.addEventListener('touchcancel', endGesture);
+let drag = null;
+function startDrag(y) {
+  if (!gst || gst.mode) return; gst.mode = 'drag'; closeSwipe();
+  const r = gst.r, v = $('#view'); v.classList.add('dragging');
+  const rect = r.getBoundingClientRect();
+  drag = { r, v, g: r.dataset.g, grab: y - rect.top, scrollT: null };
+  r.classList.add('drag'); navigator.vibrate?.(10); moveDrag(y);
+}
+function moveDrag(y) {
+  if (!drag) return; drag.y = y;
+  const { r, v, g } = drag, sib = [...v.querySelectorAll(`.row[data-g="${g}"]`)].filter(x => x !== r);
+  r.style.transform = ''; const nat = r.getBoundingClientRect().top;
+  for (const s of sib) { const b = s.getBoundingClientRect(), mid = b.top + b.height / 2;
+    if (y - drag.grab + r.offsetHeight / 2 < mid && b.top < nat) { s.before(r); break; }
+    if (y - drag.grab + r.offsetHeight / 2 > mid && b.top > nat) { s.after(r); } }
+  const top = r.getBoundingClientRect().top; r.style.transform = `translateY(${y - drag.grab - top}px)`;
+  // scroll the list when the finger nears its edges
+  const vb = v.getBoundingClientRect(), edge = y < vb.top + 60 ? -1 : y > vb.bottom - 60 ? 1 : 0;
+  clearInterval(drag.scrollT); if (edge) drag.scrollT = setInterval(() => { v.scrollTop += edge * 8; moveDrag(drag.y); }, 30);
+}
+async function endDrag() {
+  if (!drag) return; const { r, v, g } = drag; clearInterval(drag.scrollT); drag = null;
+  r.classList.remove('drag'); r.style.transform = ''; v.classList.remove('dragging');
+  const ids = [...v.querySelectorAll(`.row[data-g="${g}"]`)].map(x => x.dataset.id), ts = ids.map(id => S.tasks.get(id)).filter(Boolean);
+  const desc = r.dataset.dir === 'desc', vals = ts.map(t => t.order ?? 0).sort((a, b) => desc ? b - a : a - b);
+  for (let i = 1; i < vals.length; i++) if (desc ? vals[i] >= vals[i - 1] : vals[i] <= vals[i - 1]) vals[i] = vals[i - 1] + (desc ? -1 : 1); // keep them distinct
+  await Promise.all(ts.map((t, i) => { if (t.order === vals[i]) return null; t.order = vals[i]; return saveTask(t); }));
+  render();
+}
 
 /* ---------- FAB: tap = text, long-press + slide = choose ---------- */
 {
