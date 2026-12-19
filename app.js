@@ -1,7 +1,7 @@
-/* GTD — local-only PWA (IndexedDB). No build step. */
+/* GTD — local-first PWA (IndexedDB), optional sync through Supabase. No build step. */
 'use strict';
 (() => {
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -23,7 +23,9 @@ const LEADS = [[3, '3日前'], [7, '1週間前'], [14, '2週間前'], [30, '1ヶ
 const leadLabel = n => (LEADS.find(l => l[0] === n) || [0, `${n}日前`])[1];
 
 /* ---------- IndexedDB ---------- */
-const DB_NAME = 'gtd', DB_VER = 2, STORES = ['tasks', 'projects', 'areas', 'labels', 'audio', 'meta'];
+const DB_NAME = 'gtd', DB_VER = 3, STORES = ['tasks', 'projects', 'areas', 'labels', 'audio', 'meta', 'outbox'];
+// stores that are shared between devices; every local write to them also leaves a note in 'outbox' until it is sent
+const SYNC_STORES = ['tasks', 'projects', 'labels'];
 let db;
 function openDB() {
   return new Promise((res, rej) => {
@@ -39,7 +41,15 @@ const tx = (store, mode, fn) => new Promise((res, rej) => {
   t.oncomplete = () => res(out); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
 });
 const getAll = s => tx(s, 'readonly', st => st.getAll());
-const put = (s, v) => tx(s, 'readwrite', st => st.put(v)).catch(e => { console.error(e); toast('保存に失敗しました'); });
+const put = (s, v) => (SYNC_STORES.includes(s) ? putQ(s, v) : tx(s, 'readwrite', st => st.put(v))).catch(e => { console.error(e); toast('保存に失敗しました'); });
+const qEntry = (s, v) => ({ id: s + ':' + v.id, store: s, rid: v.id, at: v.updatedAt });
+function putQ(s, v) {
+  return new Promise((res, rej) => {
+    const t = db.transaction([s, 'outbox'], 'readwrite');
+    t.objectStore(s).put(v); t.objectStore('outbox').put(qEntry(s, v));
+    t.oncomplete = () => { res(); kick(); }; t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+  });
+}
 const getOne = (s, id) => tx(s, 'readonly', st => st.get(id));
 
 /* ---------- state ----------
@@ -418,8 +428,9 @@ function vSettings(td) {
   <div class="sec"><span>プロジェクト</span><span>${ps.length}</span></div>
   ${ps.map(p => `<button type="button" class="nrow" data-a="proj" data-id="${p.id}"><span class="nm">${esc(p.title)}</span><span class="nv">${badge(p.deadline, p.leadDays ?? S.meta.defaultLead, td)}${pCount(p)} ›</span></button>`).join('')}
   <div class="btns"><button type="button" class="btn" data-a="newproj">＋ プロジェクト</button></div>
+  ${vSync()}
   <div class="sec"><span>バックアップ</span><span></span></div>
-  <p class="k" style="margin:12px 0 0">最後の書き出し：${le ? `${le.getFullYear()}/${le.getMonth() + 1}/${le.getDate()}` : 'まだありません'}。データはこの iPhone の中だけにあります。</p>
+  <p class="k" style="margin:12px 0 0">最後の書き出し：${le ? `${le.getFullYear()}/${le.getMonth() + 1}/${le.getDate()}` : 'まだありません'}。${SY.session ? '' : 'データはこの端末の中だけにあります。'}</p>
   <div class="fld"><span class="lb">バックアップのお知らせ（その日を過ぎて開いたときに表示）</span><div class="dline">
   <select class="sel" data-a="bkplan">${Object.entries(BK_PLANS).map(([k, l]) => `<option value="${k}"${S.meta.backupPlan === k ? ' selected' : ''}>${l}</option>`).join('')}</select>
   <label class="k" style="display:flex;align-items:center;gap:8px;min-height:44px"><input type="checkbox" data-a="bkaudio"${S.meta.backupAudio ? ' checked' : ''} style="width:20px;height:20px;accent-color:var(--ac)">録音も含める</label></div></div>
@@ -431,7 +442,7 @@ function vSettings(td) {
   ${hasHomeBar() ? `<div class="fld"><span class="lb">フッターの位置</span><label style="display:flex;align-items:center;gap:10px;min-height:44px"><input type="checkbox" data-a="flush"${S.meta.footerFlush ? ' checked' : ''} style="width:20px;height:20px;accent-color:var(--ac)">画面の下端に寄せる（ホームバーに重ねる）</label></div>` : ''}
   <p class="k" style="margin:8px 0 0;font-size:12px">${screenInfo()}</p>
   <div class="dline" style="padding-top:16px"><span class="k">GTD v${VERSION}</span><button type="button" class="btn" data-a="update">最新版を確認</button></div>`;
-  return { sub: 'ラベル・プロジェクト・バックアップ', title: '設定', body: b };
+  return { sub: 'ラベル・プロジェクト・同期・バックアップ', title: '設定', body: b, after: v => pendingCount().then(n => { const e = v.querySelector('#sbpend'); if (e) e.textContent = n ? `未送信 ${n}件` : '未送信なし'; }) };
 }
 // our own grid (the iOS colour popup can't be dragged in home-screen apps and its tabs can't be changed)
 const GRID_HUES = [195, 212, 232, 262, 290, 330, 0, 18, 32, 46, 62, 110];
@@ -602,6 +613,9 @@ document.addEventListener('click', async e => {
     case 'bktest': checkBackup(true); break;
     case 'import': $('#importfile').click(); break;
     case 'update': checkUpdate(); break;
+    case 'sblogin': syncLogin(); break;
+    case 'sbsync': sync(true); break;
+    case 'sblogout': syncLogout(); break;
   }
 });
 document.addEventListener('change', async e => {
@@ -627,6 +641,7 @@ document.addEventListener('change', async e => {
   if (a === 'flush') { S.meta.footerFlush = el.checked; await saveMeta(); applyLayout(); }
   if (a === 'bkplan') { S.meta.backupPlan = el.value; S.meta.backupSnooze = null; await saveMeta(); checkBackup(); }
   if (a === 'bkaudio') { S.meta.backupAudio = el.checked; await saveMeta(); }
+  if (a === 'sbauto') { SY.on = el.checked; await saveSync(); if (SY.on) sync(); render(); }
   if (a === 'deflead') { if (el.value === 'custom') { const n = askLead(S.meta.defaultLead); if (n !== undefined) S.meta.defaultLead = n; } else S.meta.defaultLead = +el.value; await saveMeta(); render(); }
 });
 async function setDate(a, v) {
@@ -982,7 +997,7 @@ $('#importfile').addEventListener('change', async e => {
     audio.forEach(x => t.objectStore('audio').put(x));
     t.oncomplete = res; t.onerror = () => rej(t.error);
   });
-  await loadAll(); await migrate(); nav.stack = []; render(); toast('読み込みました' + (keepAudio ? '（録音は今のものを残しました）' : ''));
+  await loadAll(); await migrate(); await saveSync(); await queueAll(); kick(); nav.stack = []; render(); toast('読み込みました' + (keepAudio ? '（録音は今のものを残しました）' : ''));
 });
 
 /* ---------- backup reminder (no notifications: shown when the app is opened after the due day) ---------- */
@@ -1039,11 +1054,161 @@ if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (!busy()) go(); else document.addEventListener('visibilitychange', () => document.hidden && go()); });
 }
 
+/* ---------- sync (Supabase) ----------
+   One table "records" holds every shared record as JSON (store + id + data). Local first: the app always reads and writes
+   IndexedDB; changes wait in 'outbox' and are sent when sync runs. Newer updatedAt wins (the server also refuses older ones).
+   Deleting is only ever setting deletedAt, so a delete travels like any other change.
+   The Monthly Log (days, months) can add its stores to SYNC_STORES later: the table needs no change.
+   iOS can't tell Wi-Fi from mobile data, so automatic sync is a switch the user turns off when on mobile data. */
+const SB_URL = 'https://nfpwyektekljdwnhrvsh.supabase.co';
+const SB_KEY = 'sb_publishable_TniofjgUzZVMlacrs2C28A_imzqrKO7'; // publishable key: meant to be in the app; the table rules keep data to its owner
+// kept in the meta store as id 'sync' (not in S.meta, so it never goes into a backup file)
+const SY = { id: 'sync', on: true, session: null, cursor: null, last: null, err: null };
+let syncing = null, syncAgain = false, syncTimer = null;
+const saveSync = () => tx('meta', 'readwrite', st => st.put({ ...SY })).catch(e => console.error(e));
+const pendingCount = () => db ? tx('outbox', 'readonly', st => st.count()).catch(() => 0) : Promise.resolve(0);
+const STORE_MAP = { tasks: () => S.tasks, projects: () => S.projects, labels: () => S.labels };
+const isBusy = () => !$('#sheetwrap').hidden || !!document.activeElement?.matches('input,textarea');
+
+// a local change was saved: send it a moment later (changes made close together go in one request)
+function kick() {
+  if (!SY.on || !SY.session) return;
+  if (syncing) { syncAgain = true; return; }
+  clearTimeout(syncTimer); syncTimer = setTimeout(() => sync(), 2500);
+}
+// every shared record goes into the outbox (first login on a device, after reading a backup)
+function queueAll() {
+  return new Promise((res, rej) => {
+    const t = db.transaction('outbox', 'readwrite'); const st = t.objectStore('outbox');
+    for (const s of SYNC_STORES) for (const v of STORE_MAP[s]().values()) st.put(qEntry(s, v));
+    t.oncomplete = res; t.onerror = () => rej(t.error);
+  });
+}
+
+async function sbAuth(grant, body) {
+  const r = await fetch(`${SB_URL}/auth/v1/token?grant_type=${grant}`, { method: 'POST', headers: { apikey: SB_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(j.error_description || j.msg || j.message || 'HTTP ' + r.status), { status: r.status, code: j.error_code || j.error });
+  return { access: j.access_token, refresh: j.refresh_token, exp: j.expires_at || Math.floor(Date.now() / 1000) + (j.expires_in || 3600), uid: j.user.id, email: j.user.email };
+}
+async function token() {
+  const s = SY.session; if (!s) throw Object.assign(new Error('ログインしていません'), { code: 'nologin' });
+  if (s.exp - 60 > Date.now() / 1000) return s.access;
+  try { SY.session = await sbAuth('refresh_token', { refresh_token: s.refresh }); }
+  catch (e) { if (e.status >= 400 && e.status < 500) { SY.session = null; SY.err = 'ログインが切れました。もう一度ログインしてください'; await saveSync(); } throw e; }
+  await saveSync(); return SY.session.access;
+}
+async function rest(path, opts = {}) {
+  const r = await fetch(`${SB_URL}/rest/v1/${path}`, { ...opts, headers: { apikey: SB_KEY, Authorization: 'Bearer ' + await token(), 'Content-Type': 'application/json', ...(opts.headers || {}) } });
+  if (!r.ok) { const j = await r.json().catch(() => ({})); throw Object.assign(new Error(j.message || 'HTTP ' + r.status), { status: r.status }); }
+  return r;
+}
+
+async function push() {
+  const q = await getAll('outbox'); let n = 0;
+  for (let i = 0; i < q.length; i += 200) {
+    const part = q.slice(i, i + 200), rows = [];
+    for (const o of part) {
+      const v = await getOne(o.store, o.rid);
+      if (v) rows.push({ user_id: SY.session.uid, store: o.store, id: String(o.rid), data: v, updated_at: v.updatedAt || now(), deleted_at: v.deletedAt || null });
+    }
+    if (rows.length) await rest('records?on_conflict=user_id,store,id', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify(rows) });
+    // take a note out only if the record wasn't changed again while it was being sent
+    await new Promise((res, rej) => {
+      const t = db.transaction('outbox', 'readwrite'); const st = t.objectStore('outbox');
+      part.forEach(o => { const g = st.get(o.id); g.onsuccess = () => { if (g.result && g.result.at === o.at) st.delete(o.id); }; });
+      t.oncomplete = res; t.onerror = () => rej(t.error);
+    });
+    n += rows.length;
+  }
+  return n;
+}
+async function pull() {
+  let changed = 0, after = SY.cursor, first = true;
+  for (;;) {
+    // look back 2 minutes on the first page, in case a slow save on another device landed just before the last cursor
+    const from = after && first ? new Date(Date.parse(after) - 120000).toISOString() : after;
+    const r = await rest(`records?select=store,id,data,updated_at,server_at&order=server_at.asc&limit=500${from ? '&server_at=gt.' + encodeURIComponent(from) : ''}`);
+    const rows = await r.json(); first = false;
+    const apply = rows.filter(x => SYNC_STORES.includes(x.store)).filter(x => {
+      const l = STORE_MAP[x.store]().get(x.id);
+      return !l || !l.updatedAt || Date.parse(x.updated_at) > Date.parse(l.updatedAt);
+    });
+    if (apply.length) await new Promise((res, rej) => {
+      const t = db.transaction(SYNC_STORES, 'readwrite');
+      apply.forEach(x => { t.objectStore(x.store).put(x.data); STORE_MAP[x.store]().set(x.id, x.data); });
+      t.oncomplete = res; t.onerror = () => rej(t.error);
+    });
+    changed += apply.length;
+    if (rows.length) { after = rows[rows.length - 1].server_at; SY.cursor = after; }
+    if (rows.length < 500) break;
+  }
+  return changed;
+}
+const syncMsg = e => e.code === 'nologin' ? e.message : e instanceof TypeError ? 'ネットにつながっていません' : e.status === 401 || e.status === 403 ? '権限がありません（ログインし直してください）' : e.message;
+function sync(manual) {
+  if (syncing) { syncAgain = true; return syncing; }
+  if (!SY.session) { if (manual) toast('ログインしていません'); return Promise.resolve(); }
+  clearTimeout(syncTimer); syncAgain = false;
+  syncing = (async () => {
+    let got = 0;
+    try {
+      await push(); got = await pull();
+      SY.last = now(); SY.err = null; await saveSync();
+      if (manual) toast(got ? `同期しました（${got}件を受け取りました）` : '同期しました');
+    } catch (e) {
+      console.error(e); SY.err = syncMsg(e); await saveSync();
+      if (manual) toast('同期できませんでした：' + SY.err);
+    } finally {
+      syncing = null;
+      if (got || cur().v === 'settings') renderWhenFree();
+      if (syncAgain) kick();
+    }
+  })();
+  return syncing;
+}
+// don't redraw under the user's fingers while they are typing
+function renderWhenFree() { if (isBusy()) setTimeout(renderWhenFree, 1500); else render(); }
+
+async function syncLogin() {
+  const email = $('#sbemail').value.trim(), password = $('#sbpass').value;
+  if (!email || !password) { toast('メールアドレスとパスワードを入れてください'); return; }
+  document.activeElement?.blur();
+  try { SY.session = await sbAuth('password', { email, password }); }
+  catch (e) { toast(e instanceof TypeError ? 'ネットにつながっていません' : e.status === 400 ? 'メールアドレスかパスワードが違います' : 'ログインできませんでした：' + e.message); return; }
+  SY.on = true; SY.cursor = null; SY.err = null; await saveSync();
+  await queueAll(); // this device's data goes up once; then everything on the server comes down
+  render(); await sync(true);
+}
+async function syncLogout() {
+  if (!confirm('ログアウトしますか？ この端末のデータはそのまま残ります。')) return;
+  const s = SY.session; SY.session = null; SY.err = null; await saveSync(); render();
+  if (s) fetch(`${SB_URL}/auth/v1/logout`, { method: 'POST', headers: { apikey: SB_KEY, Authorization: 'Bearer ' + s.access } }).catch(() => {});
+}
+function vSync() {
+  const box = 'style="width:20px;height:20px;accent-color:var(--ac)"';
+  if (!SY.session) return `<div class="sec"><span>同期</span><span></span></div>
+  <p class="k" style="margin:12px 0 0">iPhone・iPad・Mac で同じデータを使うには、Supabase で作ったアカウントでログインします。</p>
+  ${SY.err ? `<p class="k" style="margin:8px 0 0;color:var(--ac)">${esc(SY.err)}</p>` : ''}
+  <div class="fld"><span class="lb">メールアドレス</span><input id="sbemail" class="tin" type="email" inputmode="email" autocomplete="username" autocapitalize="off" spellcheck="false"></div>
+  <div class="fld"><span class="lb">パスワード</span><input id="sbpass" class="tin" type="password" autocomplete="current-password"></div>
+  <div class="btns"><button type="button" class="btn pri" data-a="sblogin">ログイン</button></div>`;
+  const l = SY.last ? new Date(SY.last) : null;
+  return `<div class="sec"><span>同期</span><span></span></div>
+  <p class="k" style="margin:12px 0 0">ログイン中：${esc(SY.session.email || '')}</p>
+  <div class="fld"><label style="display:flex;align-items:center;gap:10px;min-height:44px"><input type="checkbox" data-a="sbauto"${SY.on ? ' checked' : ''} ${box}>自動で同期する</label>
+  <span class="k" style="display:block;font-size:13px">モバイル通信のときはオフにしてください。オフの間も変更はこの端末に保存され、オンに戻すか「今すぐ同期」を押すと送られます。</span></div>
+  <p class="k" style="margin:12px 0 0">最後の同期：${l ? `${l.getMonth() + 1}/${l.getDate()} ${pad(l.getHours())}:${pad(l.getMinutes())}` : 'まだありません'} ・ <span id="sbpend"></span></p>
+  ${SY.err ? `<p class="k" style="margin:8px 0 0;color:var(--ac)">${esc(SY.err)}</p>` : ''}
+  <div class="btns"><button type="button" class="btn" data-a="sbsync">今すぐ同期</button><button type="button" class="btn" data-a="sblogout">ログアウト</button></div>`;
+}
+
 /* ---------- boot ---------- */
 async function loadAll() {
   const [ts, ps, ls, ms] = await Promise.all(['tasks', 'projects', 'labels', 'meta'].map(getAll));
   S.tasks = new Map(ts.map(x => [x.id, x])); S.projects = new Map(ps.map(x => [x.id, x])); S.labels = new Map(ls.map(x => [x.id, x]));
   const m = ms.find(x => x.id === 'settings'); if (m) S.meta = { collapsed: {}, schema: 1, ...m }; else S.meta.schema = 1; // no settings yet: may be v0.1 data
+  const sy = ms.find(x => x.id === 'sync'); if (sy) Object.assign(SY, sy);
 }
 // v0.1 → v0.2: エリア → ラベル; where a task sat stays the same; subtasks lose dates
 async function migrate() {
@@ -1058,8 +1223,10 @@ async function migrate() {
   }
   S.meta.schema = 2; await saveMeta();
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden && flushSub()) render(); if (!document.hidden) { if (today() !== lastDay) render(); checkBackup(); } });
-setInterval(() => { if (!document.hidden && today() !== lastDay) render(); }, 60000);
+document.addEventListener('visibilitychange', () => { if (document.hidden && flushSub()) render(); if (!document.hidden) { if (today() !== lastDay) render(); checkBackup(); if (SY.on) sync(); } });
+let ticks = 0;
+setInterval(() => { if (!document.hidden && today() !== lastDay) render(); if (!document.hidden && SY.on && ++ticks % 5 === 0) sync(); }, 60000);
+window.addEventListener('online', () => { if (SY.on) sync(); });
 
 (async () => {
   try { db = await openDB(); await loadAll(); await migrate(); }
@@ -1070,6 +1237,7 @@ setInterval(() => { if (!document.hidden && today() !== lastDay) render(); }, 60
   rollover(today()); applyLayout();
   history.replaceState({ d: 0 }, '');
   render(); checkBackup(); sessionStorage.removeItem('gtd-resume-stt');
+  if (SY.on) sync();
   navigator.storage?.persist?.();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js');
 })();
