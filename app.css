@@ -211,3 +211,33 @@ main{overflow:hidden;position:relative}
    See github.com/LivingSparks10/ios-pwa-status-bar-gap */
 @media (display-mode: standalone),(display-mode: fullscreen){html,body{height:100vh}}
 .tin{width:100%;min-height:44px;background:var(--s1);border:1px solid var(--ln);border-radius:0;padding:0 10px;font-size:16px;color:inherit}
+
+/* Daily Log box (top of 今日) — optional, quiet when empty */
+.dlog{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;border-bottom:1px solid var(--ln);text-align:left;padding:8px 0}
+.dlog .dlk{font-size:13px;color:var(--i2);font-weight:500;white-space:nowrap}
+.dlog .dls{flex:1;min-width:0;font-size:15px;color:var(--i2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dlog .dls.k{color:var(--i3);font-size:15px}
+.dlog .dlc{color:var(--i3);font-size:13px}
+.dlog.open{display:block;padding:4px 0 8px}
+.dlh{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.seg{display:flex;border:1px solid var(--ln)}
+.seg button{min-height:36px;padding:0 12px;font-size:14px;color:var(--i3);font-variant-numeric:tabular-nums}
+.seg button+button{border-left:1px solid var(--ln)}
+.seg button.on{background:var(--s2);color:var(--ink);font-weight:500}
+.dlr{display:flex;align-items:center;gap:12px;min-height:52px}
+.dll{width:3.5em;flex:none;font-size:13px;color:var(--i3)}
+.mood{display:grid;grid-template-columns:repeat(5,1fr);flex:1;border:1px solid var(--ln)}
+.mood button{min-height:44px;font:500 16px/1 Inter,sans-serif;font-variant-numeric:tabular-nums;color:var(--i2)}
+.mood button+button{border-left:1px solid var(--ln)}
+.mood button.on{background:var(--ink);color:#111;font-weight:700}
+.slp{display:flex;align-items:center;gap:0;flex:1}
+.slp>button:not(.x){width:52px;min-height:44px;border:1px solid var(--ln);font-size:20px;color:var(--ink);background:var(--s1)}
+.slp .sv{min-width:84px;text-align:center;font:500 18px/1 Inter,sans-serif;font-variant-numeric:tabular-nums}
+.slp .sv.k{font-size:18px}
+.dlm{flex:1;min-width:0;background:none;border:0;border-bottom:1px solid var(--ln);outline:none;min-height:44px;font-size:16px;padding:0}
+.dlm:focus{border-bottom-color:var(--i2)}
+.dlm::placeholder{color:var(--i3)}
+/* habit flag on recurring tasks */
+.hchk{display:flex;align-items:center;gap:10px;min-height:44px;margin-top:8px;font-size:15px}
+.hchk input{width:20px;height:20px;accent-color:var(--ac);flex:none}
+.hshort .sh{width:7em;min-height:44px;background:var(--s1);border:1px solid var(--ln);padding:0 10px;font-size:16px;border-radius:0;outline:none}

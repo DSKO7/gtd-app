@@ -1,7 +1,7 @@
 /* GTD — local-first PWA (IndexedDB), optional sync through Supabase. No build step. */
 'use strict';
 (() => {
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -23,9 +23,9 @@ const LEADS = [[3, '3日前'], [7, '1週間前'], [14, '2週間前'], [30, '1ヶ
 const leadLabel = n => (LEADS.find(l => l[0] === n) || [0, `${n}日前`])[1];
 
 /* ---------- IndexedDB ---------- */
-const DB_NAME = 'gtd', DB_VER = 3, STORES = ['tasks', 'projects', 'areas', 'labels', 'audio', 'meta', 'outbox'];
+const DB_NAME = 'gtd', DB_VER = 4, STORES = ['tasks', 'projects', 'areas', 'labels', 'audio', 'meta', 'outbox', 'days', 'months'];
 // stores that are shared between devices; every local write to them also leaves a note in 'outbox' until it is sent
-const SYNC_STORES = ['tasks', 'projects', 'labels'];
+const SYNC_STORES = ['tasks', 'projects', 'labels', 'days', 'months'];
 let db;
 function openDB() {
   return new Promise((res, rej) => {
@@ -55,13 +55,15 @@ const getOne = (s, id) => tx(s, 'readonly', st => st.get(id));
 /* ---------- state ----------
    Task: which list it is in is decided by "いつ" only (when + list), never by project or label.
    list: 'inbox' (いつ未定) | 'anytime' (いつでも) | 'someday' (いつか); when: date → 今日/予定 */
-const S = { tasks: new Map(), projects: new Map(), labels: new Map(),
+const S = { tasks: new Map(), projects: new Map(), labels: new Map(), days: new Map(), months: new Map(), // days: Daily Log, id YYYY-MM-DD; months: 来月は… notes, id YYYY-MM
+ 
   meta: { id: 'settings', schema: 2, defaultLead: 3, lastExport: null, collapsed: {}, backupPlan: 'monthEnd', backupAudio: false, backupSnooze: null, since: null, filter: null, anyOpen: false } };
 const live = x => x && !x.deletedAt;
 const T = () => [...S.tasks.values()].filter(live);
 function saveTask(t) { t.updatedAt = now(); S.tasks.set(t.id, t); return put('tasks', t); }
 function saveProject(p) { p.updatedAt = now(); S.projects.set(p.id, p); return put('projects', p); }
 function saveLabel(l) { l.updatedAt = now(); S.labels.set(l.id, l); return put('labels', l); }
+function saveDay(d) { d.updatedAt = now(); S.days.set(d.id, d); return put('days', d); }
 function saveMeta() { return put('meta', S.meta); }
 function newTask(f = {}) {
   return { id: uid(), title: '', notes: '', when: null, deadline: null, leadDays: null, list: 'inbox', labelId: null, projectId: null, parentId: null,
@@ -130,7 +132,7 @@ function spawnNext(t) {
   const next = repNext(t.repeat, base); if (!next) return null;
   const off = t.deadline && t.when ? diffDays(t.when, t.deadline) : null;
   const n = newTask({ title: t.title, notes: t.notes, when: next, deadline: off !== null ? addDays(next, off) : null, leadDays: t.leadDays, list: t.list,
-    labelId: t.labelId, projectId: t.projectId, repeat: t.repeat, repeatOf: t.repeatOf || t.id, order: Date.now() });
+    labelId: t.labelId, projectId: t.projectId, repeat: t.repeat, habit: !!t.habit, short: t.short || '', repeatOf: t.repeatOf || t.id, order: Date.now() });
   saveTask(n);
   kids(t.id).forEach(k => saveTask(newTask({ title: k.title, notes: k.notes, parentId: n.id, order: k.order })));
   t.spawnedId = n.id; saveTask(t);
@@ -228,7 +230,7 @@ function render(anim) {
   $('#hdr').innerHTML = hdr(h.sub, h.title, h.count, root ? null : backLabel(), h.small, root);
   const old = $('#view'); const v = document.createElement('div'); v.className = 'view'; v.id = 'view';
   if (anim) v.classList.add(anim === 'l' ? 'in-l' : 'in-r');
-  v.innerHTML = (root ? filterBar() : '') + h.body; old.replaceWith(v);
+  v.innerHTML = (h.top || '') + (root ? filterBar() : '') + h.body; old.replaceWith(v);
   if (!anim && old.scrollTop) v.scrollTop = old.scrollTop;
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === nav.tab));
   const ib = tops().filter(t => where(t, td) === 'inbox').length; $('#tn-inbox').textContent = ib ? ib : '';
@@ -266,7 +268,7 @@ function row(t, td, o = {}) {
   if (live(p) && !o.inProject) meta.push(`<button type="button" class="tg pjl" data-a="proj" data-id="${p.id}">${esc(p.title)}</button>`);
   if (o.where) meta.push(`<span>${o.where}</span>`);
   if (ks.length) meta.push(o.nest ? `<span class="tg" data-a="fold" data-id="${t.id}">子タスク ${kd}/${ks.length} ${S.meta.collapsed[t.id] ? '▸' : '▾'}</span>` : `<span>子タスク ${kd}/${ks.length}</span>`);
-  if (t.repeat && !t.parentId) meta.push(`<span>↻ ${repLabel(t.repeat)}</span>`);
+  if (t.repeat && !t.parentId) meta.push(`<span>↻ ${repLabel(t.repeat)}${t.habit ? '・習慣' : ''}</span>`);
   if (o.whenDate && t.when && t.when > td) meta.push(`<span>${mdw(t.when)}</span>`);
   if (t.notes) meta.push('<span>メモ</span>');
   if (t.audioId) meta.push('<span>● 録音</span>');
@@ -307,8 +309,45 @@ function vToday(td) {
   if (!l.length) b += empty('今日やることはありません。');
   b += `<button type="button" class="sec any" data-a="anyfold" aria-expanded="${S.meta.anyOpen ? 'true' : 'false'}"><span>いつでも（手が空いたら）${S.meta.anyOpen ? '▾' : '▸'}</span><span>${any.length}</span></button>`;
   if (S.meta.anyOpen) b += any.length ? nested(any, td, { g: 'anytime' }) : `<p class="k" style="padding:12px 0">日を決めずに、やると決めたものがここに入ります。</p>`;
-  return { sub: `${d.getMonth() + 1}月${d.getDate()}日 ${WD[d.getDay()]}曜日` + fNote(), title: '今日', count: l.length, body: b };
+  return { sub: `${d.getMonth() + 1}月${d.getDate()}日 ${WD[d.getDay()]}曜日` + fNote(), title: '今日', count: l.length, top: dlogBox(td), body: b };
 }
+/* Daily Log: a small, optional box at the top of 今日 (mood −2..+2, sleep hours, one-line note). Nothing nags when it is empty. */
+const DL = { open: false, back: 0 }; // back: 0 = today, 1 = yesterday
+const dlId = () => addDays(today(), -DL.back);
+function dayRec(id) { // live object kept in S.days; updatedAt stays null until it is really saved, so a synced copy still wins
+  let d = S.days.get(id);
+  if (!d) { d = { id, mood: null, sleep: null, memo: '', createdAt: now(), updatedAt: null, deletedAt: null }; S.days.set(id, d); }
+  return d;
+}
+const moodTxt = m => m > 0 ? '+' + m : m < 0 ? '−' + -m : '0';
+function daySum(d) {
+  if (!d) return '';
+  const p = [];
+  if (d.mood != null) p.push('気分 ' + moodTxt(d.mood));
+  if (d.sleep != null) p.push(d.sleep.toFixed(1) + 'h');
+  if (d.memo) p.push(d.memo);
+  return p.join(' ・ ');
+}
+function dlCtl(d) {
+  return `<div class="dlr"><span class="dll">気分</span><div class="mood" role="group" aria-label="気分">${[-2, -1, 0, 1, 2].map(v => `<button type="button" data-a="dlmood" data-v="${v}" class="${d.mood === v ? 'on' : ''}" aria-pressed="${d.mood === v}">${moodTxt(v)}</button>`).join('')}</div></div>
+  <div class="dlr"><span class="dll">睡眠</span><div class="slp"><button type="button" data-a="dlsleep" data-v="-1" aria-label="30分減らす">−</button><span class="sv${d.sleep == null ? ' k' : ''}">${d.sleep == null ? '—' : d.sleep.toFixed(1) + 'h'}</span><button type="button" data-a="dlsleep" data-v="1" aria-label="30分増やす">＋</button>${d.sleep != null ? '<button type="button" class="x" data-a="dlsleepclr" aria-label="睡眠を消す">×</button>' : ''}</div></div>`;
+}
+function dlogBox(td) {
+  if (!DL.open) {
+    const sum = daySum(S.days.get(td));
+    return `<button type="button" class="dlog" data-a="dlopen" aria-expanded="false"><span class="dlk">今日の記録</span><span class="dls${sum ? '' : ' k'}">${sum ? esc(sum) : '気分・睡眠・気づき'}</span><span class="dlc">▸</span></button>`;
+  }
+  const id = dlId(), d = S.days.get(id) || { mood: null, sleep: null, memo: '' };
+  const seg = (n, l) => `<button type="button" data-a="dlday" data-v="${n}" class="${DL.back === n ? 'on' : ''}">${l} ${mdw(addDays(td, -n))}</button>`;
+  return `<div class="dlog open" id="dlog"><div class="dlh"><div class="seg">${seg(0, '今日')}${seg(1, '昨日')}</div><button type="button" class="lnk" data-a="dlclose">閉じる</button></div>
+  <div id="dlctl">${dlCtl(d)}</div>
+  <div class="dlr"><span class="dll">気づき</span><input type="text" class="dlm" data-a="dlmemo" value="${esc(d.memo || '')}" placeholder="1行で（キーボードのマイクで話せます）" enterkeyhint="done" autocomplete="off"></div></div>`;
+}
+function dlSet(f) { // change mood/sleep without redrawing the list (keeps the note's keyboard up)
+  const d = dayRec(dlId()); f(d); saveDay(d);
+  const box = $('#dlctl'); if (box) box.innerHTML = dlCtl(d);
+}
+
 function vUpcoming(td) {
   const l = listOf('upcoming', td).sort((a, b) => a.when.localeCompare(b.when) || byOrder(a, b));
   const lim = addDays(td, 7); let b = '', last = '';
@@ -389,8 +428,15 @@ function repeatField(t) {
   if (ty === 'weekly') extra = `<div class="chips" style="margin-top:10px">${WD.map((w, i) => `<button type="button" class="chip${r.days.includes(i) ? ' on' : ''}" data-a="repday" data-v="${i}" style="min-width:44px">${w}</button>`).join('')}</div>`;
   if (ty === 'monthly') extra = `<div class="dline" style="margin-top:10px"><select class="sel" data-a="repdom">${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}"${r.dom === i + 1 ? ' selected' : ''}>${i + 1}日</option>`).join('')}<option value="last"${r.dom === 'last' ? ' selected' : ''}>月末</option></select></div>`;
   return `<div class="fld"><span class="lb">繰り返し${r ? `　<span style="color:var(--ac)">↻ ${repLabel(r)}・完了すると次の回が予定に出ます</span>` : ''}</span>
-    <select class="sel" data-a="rep">${opts.map(([v, l]) => `<option value="${v}"${ty === v ? ' selected' : ''}>${l}</option>`).join('')}</select>${extra}</div>`;
+    <select class="sel" data-a="rep">${opts.map(([v, l]) => `<option value="${v}"${ty === v ? ' selected' : ''}>${l}</option>`).join('')}</select>${extra}${r ? habitField(t) : ''}</div>`;
 }
+// recurring task → can be shown as a habit column on the Monthly Log sheet, with an optional short name (4 chars)
+function habitField(t) {
+  return `<label class="hchk"><input type="checkbox" data-a="habit"${t.habit ? ' checked' : ''}>習慣としてシートに出す</label>
+  ${t.habit ? `<div class="dline hshort"><span class="k">略称（4文字まで）</span><input type="text" class="sh" data-a="hshort" maxlength="4" value="${esc(t.short || '')}" placeholder="${esc(autoShort(t.title))}" enterkeyhint="done" autocomplete="off"></div>` : ''}`;
+}
+const autoShort = s => { const a = [...String(s || '')]; return a.length > 4 ? a.slice(0, 4).join('') + '…' : a.join(''); };
+const clearHabit = t => { const h = { habit: t.habit, short: t.short }; t.habit = false; t.short = ''; return h; };
 function vTask(id, td) {
   const t = S.tasks.get(id); if (!live(t)) return null;
   const par = t.parentId ? S.tasks.get(t.parentId) : null;
@@ -545,6 +591,12 @@ document.addEventListener('click', async e => {
   if (el.closest('.mt') && a === 'proj') e.stopPropagation();
   switch (a) {
     case 'back': back(); break;
+    case 'dlopen': DL.open = true; DL.back = 0; render(); break;
+    case 'dlclose': document.activeElement?.blur(); DL.open = false; DL.back = 0; render(); break;
+    case 'dlday': DL.back = +el.dataset.v; render(); break;
+    case 'dlmood': { const v = +el.dataset.v; dlSet(d => { d.mood = d.mood === v ? null : v; }); break; }
+    case 'dlsleep': { const v = +el.dataset.v; dlSet(d => { d.sleep = d.sleep == null ? 7 : Math.max(0, Math.min(16, d.sleep + v * .5)); }); break; }
+    case 'dlsleepclr': dlSet(d => { d.sleep = null; }); break;
     case 'datepick': openDatePick(el.dataset.k, el.dataset.v); break;
     case 'rowdel': { const r = el.closest('.row'); closeSwipe(); delTask(r.dataset.id); render(); break; }
     case 'settings': go('settings'); break;
@@ -592,14 +644,14 @@ document.addEventListener('click', async e => {
       if (v === 'anytime') { t.when = null; t.list = 'anytime'; }
       if (v === 'someday') { t.when = null; t.list = 'someday'; }
       if (v === 'inbox') { t.when = null; t.list = 'inbox'; }
-      const prevRep = t.repeat;
-      if (t.repeat && v !== 'today') t.repeat = null;
+      const prevRep = t.repeat; let ph = null;
+      if (t.repeat && v !== 'today') { t.repeat = null; ph = clearHabit(t); }
       await saveTask(t); render();
       const msg = { today: '今日に入れました', anytime: '「いつでも」に入れました（今日の下段）', someday: '「いつか」に入れました', inbox: 'Inbox に戻しました' }[v];
-      if (prevRep && !t.repeat) toast(msg + '・繰り返しを外しました', () => { t.repeat = prevRep; fixRepeatWhen(t); saveTask(t); render(); });
+      if (prevRep && !t.repeat) toast(msg + '・繰り返しを外しました', () => { t.repeat = prevRep; Object.assign(t, ph); fixRepeatWhen(t); saveTask(t); render(); });
       else toast(msg); break; }
-    case 'whenclr': { const t = S.tasks.get(c.id); const pw = t.when, pr = t.repeat; t.when = null; t.repeat = null; await saveTask(t); render();
-      if (pr) toast('日付と繰り返しを外しました', () => { t.when = pw; t.repeat = pr; saveTask(t); render(); }); break; }
+    case 'whenclr': { const t = S.tasks.get(c.id); const pw = t.when, pr = t.repeat; t.when = null; t.repeat = null; const ph = pr ? clearHabit(t) : null; await saveTask(t); render();
+      if (pr) toast('日付と繰り返しを外しました', () => { t.when = pw; t.repeat = pr; Object.assign(t, ph); saveTask(t); render(); }); break; }
     case 'tdeadlineclr': { const t = S.tasks.get(c.id); t.deadline = null; await saveTask(t); render(); break; }
     case 'deltask': delTask(c.id); break;
     case 'skiptask': skipTask(c.id); break;
@@ -633,11 +685,14 @@ document.addEventListener('change', async e => {
   if (a === 'rep' || a === 'repdom') {
     const t = S.tasks.get(c.id); const base = t.when || today(); const d = parseD(base);
     if (a === 'repdom') t.repeat.dom = el.value === 'last' ? 'last' : +el.value;
-    else if (!el.value) t.repeat = null;
+    else if (!el.value) { t.repeat = null; clearHabit(t); }
     else t.repeat = { type: el.value, days: [d.getDay()], dom: d.getDate(), md: base.slice(5) };
     if (t.repeat) fixRepeatWhen(t);
     await saveTask(t); render(); if (t.repeat) toast(`次の回：${mdw(t.when)}`);
   }
+  if (a === 'habit') { const t = S.tasks.get(c.id); t.habit = el.checked; if (!t.habit) t.short = ''; await saveTask(t); render(); toast(t.habit ? 'Monthly Log に習慣として出します' : '習慣から外しました'); }
+  if (a === 'hshort') { const t = S.tasks.get(c.id); t.short = el.value.trim(); await saveTask(t); }
+  if (a === 'dlmemo') { const d = dayRec(dlId()); d.memo = el.value.trim(); clearTimeout(typeTimer); await saveDay(d); }
   if (a === 'flush') { S.meta.footerFlush = el.checked; await saveMeta(); applyLayout(); }
   if (a === 'bkplan') { S.meta.backupPlan = el.value; S.meta.backupSnooze = null; await saveMeta(); checkBackup(); }
   if (a === 'bkaudio') { S.meta.backupAudio = el.checked; await saveMeta(); }
@@ -689,10 +744,12 @@ document.addEventListener('input', e => {
     document.querySelectorAll('.sw.on').forEach(x => x.classList.remove('on'));
     clearTimeout(typeTimer); typeTimer = setTimeout(() => saveLabel(l), 300);
   }
+  if (el.dataset.a === 'hshort') { const t = S.tasks.get(cur().id); t.short = el.value.trim(); clearTimeout(typeTimer); typeTimer = setTimeout(() => saveTask(t), 300); }
+  if (el.dataset.a === 'dlmemo') { const d = dayRec(dlId()); d.memo = el.value; clearTimeout(typeTimer); typeTimer = setTimeout(() => saveDay(d), 400); }
   if (el.dataset.lf) { const l = S.labels.get(cur().id); l.title = el.value; $('#hdr .h1').textContent = el.value || 'ラベル'; clearTimeout(typeTimer); typeTimer = setTimeout(() => saveLabel(l), 300); }
 });
 document.addEventListener('keydown', e => {
-  if ((e.target.dataset?.tf === 'title' || e.target.dataset?.lf) && e.key === 'Enter' && !ime(e)) { e.preventDefault(); e.target.blur(); }
+  if ((e.target.dataset?.tf === 'title' || e.target.dataset?.lf || e.target.dataset?.a === 'hshort' || e.target.dataset?.a === 'dlmemo') && e.key === 'Enter' && !ime(e)) { e.preventDefault(); e.target.blur(); }
   if (e.target.id === 'subadd' && e.key === 'Enter' && !ime(e)) {
     e.preventDefault(); if (flushSub()) { render(); setTimeout(() => $('#subadd')?.focus(), 0); }
   }
@@ -959,7 +1016,7 @@ async function endDrag() {
 const b64 = blob => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
 async function exportData(withAudio) {
   const data = { app: 'gtd', format: 1, version: VERSION, exportedAt: now(),
-    tasks: [...S.tasks.values()], projects: [...S.projects.values()], labels: [...S.labels.values()], settings: S.meta, audio: [] };
+    tasks: [...S.tasks.values()], projects: [...S.projects.values()], labels: [...S.labels.values()], days: [...S.days.values()], months: [...S.months.values()], settings: S.meta, audio: [] };
   if (withAudio) for (const a of await getAll('audio')) data.audio.push({ ...a, blob: undefined, dataURL: await b64(a.blob) });
   const d = new Date(); const name = `gtd-backup-${dstr(d)}${withAudio ? '-full' : ''}.json`;
   const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
@@ -985,7 +1042,7 @@ $('#importfile').addEventListener('change', async e => {
   const n = data.tasks.filter(t => !t.deletedAt).length;
   if (!confirm(`${new Date(data.exportedAt).toLocaleString('ja-JP')} のバックアップ（タスク${n}件）を読み込みます。今のデータはすべて置き換わります。よろしいですか？`)) return;
   const keepAudio = !data.audio?.length;
-  const stores = keepAudio ? ['tasks', 'projects', 'areas', 'labels', 'meta'] : ['tasks', 'projects', 'areas', 'labels', 'meta', 'audio'];
+  const stores = ['tasks', 'projects', 'areas', 'labels', 'meta', 'days', 'months', ...(keepAudio ? [] : ['audio'])];
   const audio = [];
   for (const a of data.audio || []) { const blob = await (await fetch(a.dataURL)).blob(); const { dataURL, ...rest } = a; audio.push({ ...rest, blob }); }
   await new Promise((res, rej) => {
@@ -993,6 +1050,7 @@ $('#importfile').addEventListener('change', async e => {
     stores.forEach(s => t.objectStore(s).clear());
     data.tasks.forEach(x => t.objectStore('tasks').put(x)); (data.projects || []).forEach(x => t.objectStore('projects').put(x));
     (data.areas || []).forEach(x => t.objectStore('areas').put(x)); (data.labels || []).forEach(x => t.objectStore('labels').put(x));
+    (data.days || []).forEach(x => t.objectStore('days').put(x)); (data.months || []).forEach(x => t.objectStore('months').put(x));
     t.objectStore('meta').put({ ...S.meta, ...(data.settings || {}), schema: data.labels ? 2 : 1, filter: null, id: 'settings' });
     audio.forEach(x => t.objectStore('audio').put(x));
     t.oncomplete = res; t.onerror = () => rej(t.error);
@@ -1058,16 +1116,17 @@ if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
    One table "records" holds every shared record as JSON (store + id + data). Local first: the app always reads and writes
    IndexedDB; changes wait in 'outbox' and are sent when sync runs. Newer updatedAt wins (the server also refuses older ones).
    Deleting is only ever setting deletedAt, so a delete travels like any other change.
-   The Monthly Log (days, months) can add its stores to SYNC_STORES later: the table needs no change.
+   The Monthly Log stores (days, months) ride in the same table (v0.6.0).
    iOS can't tell Wi-Fi from mobile data, so automatic sync is a switch the user turns off when on mobile data. */
 const SB_URL = 'https://nfpwyektekljdwnhrvsh.supabase.co';
 const SB_KEY = 'sb_publishable_TniofjgUzZVMlacrs2C28A_imzqrKO7'; // publishable key: meant to be in the app; the table rules keep data to its owner
 // kept in the meta store as id 'sync' (not in S.meta, so it never goes into a backup file)
-const SY = { id: 'sync', on: true, session: null, cursor: null, last: null, err: null };
+const SY = { id: 'sync', on: true, session: null, cursor: null, last: null, err: null, rev: 0 };
+const SYNC_REV = 1; // bump when SYNC_STORES grows: older app versions skipped those rows, so pull everything once again
 let syncing = null, syncAgain = false, syncTimer = null;
 const saveSync = () => tx('meta', 'readwrite', st => st.put({ ...SY })).catch(e => console.error(e));
 const pendingCount = () => db ? tx('outbox', 'readonly', st => st.count()).catch(() => 0) : Promise.resolve(0);
-const STORE_MAP = { tasks: () => S.tasks, projects: () => S.projects, labels: () => S.labels };
+const STORE_MAP = { tasks: () => S.tasks, projects: () => S.projects, labels: () => S.labels, days: () => S.days, months: () => S.months };
 const isBusy = () => !$('#sheetwrap').hidden || !!document.activeElement?.matches('input,textarea');
 
 // a local change was saved: send it a moment later (changes made close together go in one request)
@@ -1205,10 +1264,12 @@ function vSync() {
 
 /* ---------- boot ---------- */
 async function loadAll() {
-  const [ts, ps, ls, ms] = await Promise.all(['tasks', 'projects', 'labels', 'meta'].map(getAll));
+  const [ts, ps, ls, ms, ds, mo] = await Promise.all(['tasks', 'projects', 'labels', 'meta', 'days', 'months'].map(getAll));
   S.tasks = new Map(ts.map(x => [x.id, x])); S.projects = new Map(ps.map(x => [x.id, x])); S.labels = new Map(ls.map(x => [x.id, x]));
+  S.days = new Map(ds.map(x => [x.id, x])); S.months = new Map(mo.map(x => [x.id, x]));
   const m = ms.find(x => x.id === 'settings'); if (m) S.meta = { collapsed: {}, schema: 1, ...m }; else S.meta.schema = 1; // no settings yet: may be v0.1 data
   const sy = ms.find(x => x.id === 'sync'); if (sy) Object.assign(SY, sy);
+  if ((SY.rev || 0) < SYNC_REV) { SY.cursor = null; SY.rev = SYNC_REV; await saveSync(); }
 }
 // v0.1 → v0.2: エリア → ラベル; where a task sat stays the same; subtasks lose dates
 async function migrate() {
