@@ -1,7 +1,7 @@
 /* GTD — local-first PWA (IndexedDB), optional sync through Supabase. No build step. */
 'use strict';
 (() => {
-const VERSION = '0.7.1';
+const VERSION = '0.7.2';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
