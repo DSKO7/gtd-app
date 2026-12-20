@@ -205,7 +205,9 @@ main{overflow:hidden;position:relative}
 .toast.on{opacity:1;transform:none;pointer-events:auto}
 .toast .lnk{color:#b3002b;font-weight:700}
 
-@media(min-width:700px){:root{--m:32px;--fr:max(32px,calc((100vw - 720px)/2))}.view{padding-inline:max(32px,calc((100vw - 720px)/2))}.hdr,.tabs{padding-inline:max(32px,calc((100vw - 720px)/2))}}
+/* wide screens (iPad/Mac): header + content fit the screen width; footer tabs and + FAB keep the 720px column */
+@media(min-width:700px){:root{--m:32px;--fr:max(32px,calc((100vw - 720px)/2))}.tabs{padding-inline:max(32px,calc((100vw - 720px)/2))}}
+@media(min-width:1200px){:root{--m:48px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 /* iOS home-screen app launched upright starts one status bar short (empty band at the bottom); a 100vh root makes iOS grow it to the full screen.
    See github.com/LivingSparks10/ios-pwa-status-bar-gap */
