@@ -1,7 +1,7 @@
 /* GTD — local-first PWA (IndexedDB), optional sync through Supabase. No build step. */
 'use strict';
 (() => {
-const VERSION = '0.7.0';
+const VERSION = '0.7.1';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -1284,7 +1284,7 @@ function holidays(y) {
   for (const s of [...set]) { const m = addDays(s, 1); if (!set.has(m) && set.has(addDays(s, 2)) && parseD(m).getDay() !== 0) set.add(m); }
   return (holCache[y] = set);
 }
-const ML = { open: false, ym: null, adding: false, edit: null, all: false };
+const ML = { W: 1440, open: false, ym: null, adding: false, edit: null, all: false };
 const MON = ['Jan.', 'Feb.', 'Mar.', 'Apr.', 'May', 'Jun.', 'Jul.', 'Aug.', 'Sep.', 'Oct.', 'Nov.', 'Dec.'];
 const ymAdd = (ym, n) => { const [y, m] = ym.split('-').map(Number); const d = new Date(y, m - 1 + n, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
 const ymDiff = (a, b) => { const [ay, am] = a.split('-').map(Number), [by, bm] = b.split('-').map(Number); return (by - ay) * 12 + bm - am; }; // b − a in months
@@ -1370,8 +1370,8 @@ function mlData(ym) {
     logDays: rows.filter(r => r.has).length, span: !lim ? dim : +lim.slice(8), cur: first <= td && td <= end };
 }
 
-function mlChart(D) {
-  const R = 24, W = 292, PAD = 14, IW = W - PAD * 2, H = 744;
+function mlChart(D, W = 292) {
+  const R = 24, PAD = 14, IW = W - PAD * 2, H = 744;
   const mx = m => PAD + (m + 2) / 4 * IW, sx = s => PAD + (Math.max(4, Math.min(9, s)) - 4) / 5 * IW, y = i => i * R + R / 2;
   const lines = (vals, f) => { const segs = []; let c = []; vals.forEach((v, i) => { if (v == null) { if (c.length) segs.push(c); c = []; } else c.push(f(v).toFixed(1) + ',' + y(i)); }); if (c.length) segs.push(c); return segs; };
   const poly = (vals, f, col) => lines(vals, f).map(s => s.length > 1 ? `<polyline points="${s.join(' ')}" fill="none" stroke="${col}" stroke-width="1.5" stroke-linejoin="round"/>` : '').join('');
@@ -1406,15 +1406,16 @@ function mlDiamond(sc) {
 
 function mlHtml(D) {
   const [y, m] = D.ym.split('-').map(Number), nm = +ymAdd(D.ym, 1).slice(5);
-  const nH = D.habits.length, hw = Math.max(140, nH * 28), lw = 448 - (hw - 140); // more than 5 habits: the log column gives up room
-  const ch = mlChart(D), mr = monthRec(D.ym);
+  const E = ML.W - 1440, eL = Math.round(E * .5), eC = Math.round(E * .2); // a wider window: the log, chart and right side share the extra width
+  const nH = D.habits.length, hw = Math.max(140, nH * 28), lw = 448 - (hw - 140) + eL, cw = 292 + eC; // more than 5 habits: the log column gives up room
+  const ch = mlChart(D, cw), mr = monthRec(D.ym);
   const dayRow = r => `<button type="button" class="mlr${r.red || r.sat ? ' we' : ''}" data-m="day" data-d="${r.s}" aria-label="${r.d}日の記録を直す">
     <span class="dn"><b class="${r.red ? 'red' : r.sat ? 'sat' : ''}">${r.d}</b><span class="${r.red ? 'red' : r.sat ? 'sat' : 'k'}">${r.wd}</span></span>
     <span class="lg${r.memo ? '' : ' no'}">${r.memo ? esc(r.memo) : '—'}</span></button>`;
   const mos = D.rows.map((r, i) => `<div class="mmr">${D.habits.map(h => `<span class="c${h.cells[i]}"></span>`).join('')}</div>`).join('');
   const mxw = Math.max(1, ...D.weeks);
   const notes = mr.notes.filter(n => !n.deletedAt);
-  return `<div class="mll" style="--lw:${lw}px;--hw:${hw}px">
+  return `<div class="mll" style="--lw:${lw}px;--hw:${hw}px;--cw:${cw}px;width:${912 + eL + eC}px">
     <div class="mlh"><div class="mlt"><h1>${MON[m - 1]}</h1><div class="k2">${y} · Monthly Log${D.cur ? '（途中経過）' : ''}</div></div>
       <div class="mlnav"><button type="button" class="mlb tx" data-m="close">閉じる</button><button type="button" class="mlb" data-m="prev" aria-label="前の月">‹</button><button type="button" class="mlb" data-m="next" aria-label="次の月">›</button></div></div>
     <div class="mlch-h"><div class="lc k2"><span style="width:56px">日付</span><span>Daily Log（1行の気づき）</span></div>
@@ -1454,15 +1455,22 @@ function mlAll(D) {
     <div class="mldh"><b>${+D.ym.slice(5)}月に完了したタスク ${D.done.length}件</b><button type="button" class="lnk" data-m="aclose">閉じる</button></div>
     <div class="alist">${D.done.map(t => { const l = labelOf(t); return `<div class="dr"><span class="ck"></span><span class="sq" style="background:${l ? showColor(l.color) : 'transparent'}"></span><span class="tt">${esc(t.title) || '（無題）'}</span><span class="k3">${md(ldate(t.completedAt))}</span></div>`; }).join('')}</div></div></div>`;
 }
+// the sheet is 1040 tall; on a wide screen (MacBook) it grows sideways to fill the width instead of leaving side margins
+function mlSize() {
+  let s = Math.min(innerHeight / 1040, 1.5), W = innerWidth / s;
+  if (W < 1440) { W = 1440; s = Math.min(innerWidth / 1440, innerHeight / 1040); }
+  return { s, W: Math.round(Math.min(W, 2400)) };
+}
 function mlFit() {
   const w = $('#mlog'); if (!w || w.hidden) return;
-  const s = Math.min(innerWidth / 1440, innerHeight / 1040, 1.5);
-  const st = $('#mls'); st.style.transform = `scale(${s})`;
-  st.style.left = Math.max(0, (innerWidth - 1440 * s) / 2) + 'px'; st.style.top = Math.max(0, (innerHeight - 1040 * s) / 2) + 'px';
+  const { s, W } = mlSize(); if (W !== ML.W) return mlRender();
+  const st = $('#mls'); st.style.width = W + 'px'; st.style.transform = `scale(${s})`;
+  st.style.left = Math.max(0, (innerWidth - W * s) / 2) + 'px'; st.style.top = Math.max(0, (innerHeight - 1040 * s) / 2) + 'px';
 }
 function mlRender() {
   if (!ML.open) return;
-  const st = $('#mls'), D = mlData(ML.ym); st.innerHTML = mlHtml(D);
+  ML.W = mlSize().W;
+  const st = $('#mls'), D = mlData(ML.ym); st.style.width = ML.W + 'px'; st.innerHTML = mlHtml(D);
   // show as many done tasks as fit; the rest go behind 「ほか N件を見る」
   const box = $('#mldone'), rows = [...box.querySelectorAll('.dr')], more = $('#mlmore');
   if (rows.length) {
