@@ -1,7 +1,7 @@
 /* GTD — local-first PWA (IndexedDB), optional sync through Supabase. No build step. */
 'use strict';
 (() => {
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -204,7 +204,7 @@ function flushSub() { // keep a typed-but-not-entered subtask
   return true;
 }
 function rollover(td) { // leftover dated tasks move forward to today
-  for (const t of tops()) if (active(t) && t.when && t.when < td) { t.when = td; saveTask(t); }
+  for (const t of tops()) if (active(t) && t.when && t.when < td) { if (!t.plan0 && !t.repeat) t.plan0 = t.when; t.when = td; saveTask(t); } // plan0: first planned day, for 持ち越し on the Monthly Log
 }
 let lastDay = today();
 const GEAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.4 7.4 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.4 7.4 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.4 7.4 0 0 0 1.7 1l.4 2.5h4l.4-2.5a7.4 7.4 0 0 0 1.7-1l2.4 1 2-3.4ZM13 15.5A3.5 3.5 0 1 1 13 8.5a3.5 3.5 0 0 1 0 7Z" transform="translate(-1 0)"/></svg>';
@@ -237,6 +237,7 @@ function render(anim) {
   $('#tn-day').textContent = new Date().getDate();
   $('#fabwrap').hidden = !(c.v === 'inbox');
   h.after && h.after(v);
+  if (ML.open) mlRender();
 }
 function backLabel() {
   const prev = nav.stack[nav.stack.length - 2];
@@ -247,7 +248,7 @@ function backLabel() {
   return '戻る';
 }
 function hdr(sub, title, count, backTo, small, gear) {
-  return `<div class="sub">${backTo ? `<button type="button" class="back" data-a="back">‹ ${esc(backTo)}</button>` : `<span>${esc(sub)}</span>`}${backTo && sub && sub !== backTo ? `<span>${esc(sub)}</span>` : ''}${gear ? `<button type="button" class="gear" data-a="settings" aria-label="設定">${GEAR}</button>` : ''}</div>
+  return `<div class="sub">${backTo ? `<button type="button" class="back" data-a="back">‹ ${esc(backTo)}</button>` : `<span>${esc(sub)}</span>`}${backTo && sub && sub !== backTo ? `<span>${esc(sub)}</span>` : ''}${gear ? `<button type="button" class="mlgo" data-a="mlog">Monthly Log</button>` : ''}${gear ? `<button type="button" class="gear" data-a="settings" aria-label="設定">${GEAR}</button>` : ''}</div>
   <div class="tr"><span class="h1${small ? ' sm' : ''}">${esc(title)}</span>${count !== undefined && count !== null ? `<span class="cnt">${count}</span>` : ''}</div>`;
 }
 function filterBar() {
@@ -474,6 +475,9 @@ function vSettings(td) {
   <div class="sec"><span>プロジェクト</span><span>${ps.length}</span></div>
   ${ps.map(p => `<button type="button" class="nrow" data-a="proj" data-id="${p.id}"><span class="nm">${esc(p.title)}</span><span class="nv">${badge(p.deadline, p.leadDays ?? S.meta.defaultLead, td)}${pCount(p)} ›</span></button>`).join('')}
   <div class="btns"><button type="button" class="btn" data-a="newproj">＋ プロジェクト</button></div>
+  <div class="sec"><span>Monthly Log</span><span></span></div>
+  <p class="k" style="margin:12px 0 0">1か月分の記録・習慣・タスクを1枚で振り返るシートです。iPad・Mac の横向きで見る前提です。</p>
+  <div class="btns"><button type="button" class="btn" data-a="mlog">Monthly Log を開く</button></div>
   ${vSync()}
   <div class="sec"><span>バックアップ</span><span></span></div>
   <p class="k" style="margin:12px 0 0">最後の書き出し：${le ? `${le.getFullYear()}/${le.getMonth() + 1}/${le.getDate()}` : 'まだありません'}。${SY.session ? '' : 'データはこの端末の中だけにあります。'}</p>
@@ -544,8 +548,8 @@ async function toggleDone(id, rowEl) {
 }
 function skipTask(id) {
   const t = S.tasks.get(id); const n = spawnNext(t); const d = now(); const all = [t, ...kids(id)];
-  all.forEach(x => { x.deletedAt = d; saveTask(x); }); back();
-  toast(`この回をスキップしました。次は ${mdw(n.when)}`, () => { all.forEach(x => { x.deletedAt = null; saveTask(x); }); unspawn(t); saveTask(t); render(); });
+  t.skipped = true; all.forEach(x => { x.deletedAt = d; saveTask(x); }); back();
+  toast(`この回をスキップしました。次は ${mdw(n.when)}`, () => { t.skipped = false; all.forEach(x => { x.deletedAt = null; saveTask(x); }); unspawn(t); saveTask(t); render(); });
 }
 function delTask(id) {
   const t = S.tasks.get(id); const ts = now(); const all = [t, ...kids(id)];
@@ -600,6 +604,7 @@ document.addEventListener('click', async e => {
     case 'datepick': openDatePick(el.dataset.k, el.dataset.v); break;
     case 'rowdel': { const r = el.closest('.row'); closeSwipe(); delTask(r.dataset.id); render(); break; }
     case 'settings': go('settings'); break;
+    case 'mlog': mlOpen(); break;
     case 'subadd': if (flushSub()) { render(); setTimeout(() => $('#subadd')?.focus(), 0); } break;
     case 'open': go('task', id); break;
     case 'check': toggleDone(id, el.closest('.row')); break;
@@ -1263,6 +1268,275 @@ function vSync() {
 }
 
 /* ---------- boot ---------- */
+/* ---------- Monthly Log (iPad・Mac): one sheet per month, worked out from tasks + days + months ---------- */
+// Japanese holidays; substitute holidays and the day between two holidays are worked out below. Add a year once a year.
+const HOL_BASE = {
+  2025: ['01-01', '01-13', '02-11', '02-23', '03-20', '04-29', '05-03', '05-04', '05-05', '07-21', '08-11', '09-15', '09-23', '10-13', '11-03', '11-23'],
+  2026: ['01-01', '01-12', '02-11', '02-23', '03-20', '04-29', '05-03', '05-04', '05-05', '07-20', '08-11', '09-21', '09-23', '10-12', '11-03', '11-23'],
+  2027: ['01-01', '01-11', '02-11', '02-23', '03-21', '04-29', '05-03', '05-04', '05-05', '07-19', '08-11', '09-20', '09-23', '10-11', '11-03', '11-23'],
+  2028: ['01-01', '01-10', '02-11', '02-23', '03-20', '04-29', '05-03', '05-04', '05-05', '07-17', '08-11', '09-18', '09-22', '10-09', '11-03', '11-23']
+};
+const holCache = {};
+function holidays(y) {
+  if (holCache[y]) return holCache[y];
+  const set = new Set((HOL_BASE[y] || []).map(s => `${y}-${s}`));
+  for (const s of [...set].sort()) if (parseD(s).getDay() === 0) { let n = addDays(s, 1); while (set.has(n)) n = addDays(n, 1); set.add(n); }
+  for (const s of [...set]) { const m = addDays(s, 1); if (!set.has(m) && set.has(addDays(s, 2)) && parseD(m).getDay() !== 0) set.add(m); }
+  return (holCache[y] = set);
+}
+const ML = { open: false, ym: null, adding: false, edit: null, all: false };
+const MON = ['Jan.', 'Feb.', 'Mar.', 'Apr.', 'May', 'Jun.', 'Jul.', 'Aug.', 'Sep.', 'Oct.', 'Nov.', 'Dec.'];
+const ymAdd = (ym, n) => { const [y, m] = ym.split('-').map(Number); const d = new Date(y, m - 1 + n, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+const ymDiff = (a, b) => { const [ay, am] = a.split('-').map(Number), [by, bm] = b.split('-').map(Number); return (by - ay) * 12 + bm - am; }; // b − a in months
+const dimOf = ym => { const [y, m] = ym.split('-').map(Number); return new Date(y, m, 0).getDate(); };
+const ldate = iso => iso ? dstr(new Date(iso)) : null; // ISO time → local YYYY-MM-DD
+const r1 = v => Math.round(v * 10) / 10;
+const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+const signed = v => { const x = r1(v); return (x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(x).toFixed(1); };
+const ROSE = '#FF6E83', SLEEP_C = '#7AA7F0';
+function monthRec(ym) {
+  let m = S.months.get(ym);
+  if (!m) { m = { id: ym, notes: [], createdAt: now(), updatedAt: null, deletedAt: null }; S.months.set(ym, m); }
+  if (!Array.isArray(m.notes)) m.notes = [];
+  return m;
+}
+function saveMonth(m) { m.updatedAt = now(); S.months.set(m.id, m); return put('months', m); }
+
+// habit columns: each recurring series (first occurrence + those with repeatOf) whose latest occurrence is marked 習慣
+function mlHabits(days, lim) {
+  const groups = new Map();
+  for (const t of S.tasks.values()) {
+    if (t.parentId || (!t.repeat && !t.repeatOf)) continue;
+    const k = t.repeatOf || t.id; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(t);
+  }
+  const skipped = x => !!x.deletedAt && !x.completedAt && (x.skipped || !!x.spawnedId); // 「この回をスキップ」 → not a planned day
+  const out = [];
+  for (const ms of groups.values()) {
+    ms.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+    const lt = ms[ms.length - 1], hl = lt.repeat ? lt : ([...ms].reverse().find(x => x.repeat) || lt); if (!hl.habit) continue; // repeat taken off later: decided by the last one that had it
+    let stop = null; // series ended: repeat taken off, or deleted 繰り返しごと
+    if (!lt.repeat) stop = addDays(ldate(lt.updatedAt), -1);
+    else if (lt.deletedAt && !skipped(lt)) stop = addDays(ldate(lt.deletedAt), -1);
+    const skips = new Set(ms.filter(skipped).map(x => x.when).filter(Boolean));
+    const done = new Set(ms.filter(x => live(x) && x.repeat && x.completedAt).map(x => ldate(x.completedAt)));
+    let prev = null; const rules = ms.map(x => { prev = x.repeat || prev; return [ldate(x.createdAt), prev]; }); // the rule in effect from that day on
+    let ri = -1, planned = 0, did = 0;
+    const cells = days.map(s => {
+      while (ri + 1 < rules.length && rules[ri + 1][0] <= s) ri++;
+      const r = ri >= 0 ? rules[ri][1] : null;
+      const p = !!(lim && s <= lim && r && (!stop || s <= stop) && repMatch(r, s) && !skips.has(s));
+      const d = !!(lim && s <= lim && done.has(s));
+      if (p) planned++; if (d) did++;
+      return d ? 2 : p ? 1 : 0;
+    });
+    if (!planned && !did) continue;
+    const named = [...ms].reverse().find(x => x.habit) || lt, l = labelOf(named);
+    out.push({ name: named.short || autoShort(named.title), title: named.title, c: l ? showColor(l.color) : '#86857F', cells, planned, did,
+      pct: planned ? Math.min(1, did / planned) : null, start: ms[0].createdAt || '' });
+  }
+  return out.sort((a, b) => a.start.localeCompare(b.start));
+}
+
+function mlData(ym) {
+  const td = today(), dim = dimOf(ym), first = ym + '-01', end = ym + '-' + pad(dim);
+  const lim = td < first ? null : end < td ? end : td; // last day that counts (this month: up to today)
+  const days = Array.from({ length: dim }, (_, i) => ym + '-' + pad(i + 1));
+  const hol = holidays(+ym.slice(0, 4));
+  const recs = days.map(s => { const d = S.days.get(s); return live(d) ? d : null; });
+  const rows = days.map((s, i) => {
+    const w = parseD(s).getDay(), red = w === 0 || hol.has(s), d = recs[i];
+    return { s, d: i + 1, wd: WD[w], red, sat: !red && w === 6, memo: d?.memo || '', has: !!(d && (d.mood != null || d.sleep != null || d.memo)) };
+  });
+  const habits = mlHabits(days, lim);
+  const moods = recs.map(d => d && d.mood != null ? d.mood : null), sleeps = recs.map(d => d && d.sleep != null ? d.sleep : null);
+  const mAvg = avg(moods.filter(v => v != null)), sAvg = avg(sleeps.filter(v => v != null));
+  const inM = iso => { const s = ldate(iso); return s >= first && s <= end; };
+  const doneOf = (a, b) => T().filter(t => !t.parentId && !t.repeat && t.completedAt && (s => s >= a && s <= b)(ldate(t.completedAt)));
+  const done = doneOf(first, end).sort((a, b) => a.completedAt.localeCompare(b.completedAt));
+  const pf = ymAdd(ym, -1); const prevDone = doneOf(pf + '-01', pf + '-' + pad(dimOf(pf))).length;
+  const weeks = [0, 0, 0, 0, 0].slice(0, Math.ceil(dim / 7)); done.forEach(t => weeks[Math.floor((+ldate(t.completedAt).slice(8) - 1) / 7)]++);
+  // 持ち越し: had a date (予定日 or 期限) in or before this month and was still open at its end; this month = open and already past
+  const cut = end >= td ? addDays(td, -1) : end;
+  const carry = !lim ? [] : tops().filter(t => !t.repeat && ldate(t.createdAt) <= end && (!t.completedAt || ldate(t.completedAt) > end) && (t.completedAt || t.when || t.deadline))
+    .map(t => ({ t, d0: [t.plan0, t.when, t.deadline].filter(Boolean).sort()[0] })).filter(x => x.d0 && x.d0 <= cut)
+    .map(x => ({ t: x.t, n: ymDiff(x.d0.slice(0, 7), ym) + 1 })).sort((a, b) => b.n - a.n || (a.t.title || '').localeCompare(b.t.title || ''));
+  let plan = 0, did = 0; habits.forEach(h => { plan += h.planned; did += Math.min(h.did, h.planned); });
+  const sc = { kokoro: mAvg == null ? null : (mAvg + 2) / 4 * 5, tai: sAvg == null ? null : Math.min(sAvg / 7, 1) * 5,
+    gi: plan ? did / plan * 5 : null, task: done.length + carry.length ? done.length / (done.length + carry.length) * 5 : null };
+  const both = recs.filter(d => d && d.mood != null && d.sleep != null);
+  const lo = both.filter(d => d.sleep < 6), hi = both.filter(d => d.sleep >= 6);
+  const hint = lo.length >= 3 && hi.length >= 3 ? { n: lo.length, lo: signed(avg(lo.map(d => d.mood))), hi: signed(avg(hi.map(d => d.mood))) } : null;
+  return { ym, dim, lim, td, rows, habits, moods, sleeps, mAvg, sAvg, done, prevDone, weeks, carry, sc, hint,
+    logDays: rows.filter(r => r.has).length, span: !lim ? dim : +lim.slice(8), cur: first <= td && td <= end };
+}
+
+function mlChart(D) {
+  const R = 24, W = 292, PAD = 14, IW = W - PAD * 2, H = 744;
+  const mx = m => PAD + (m + 2) / 4 * IW, sx = s => PAD + (Math.max(4, Math.min(9, s)) - 4) / 5 * IW, y = i => i * R + R / 2;
+  const lines = (vals, f) => { const segs = []; let c = []; vals.forEach((v, i) => { if (v == null) { if (c.length) segs.push(c); c = []; } else c.push(f(v).toFixed(1) + ',' + y(i)); }); if (c.length) segs.push(c); return segs; };
+  const poly = (vals, f, col) => lines(vals, f).map(s => s.length > 1 ? `<polyline points="${s.join(' ')}" fill="none" stroke="${col}" stroke-width="1.5" stroke-linejoin="round"/>` : '').join('');
+  let g = '';
+  D.rows.forEach((r, i) => { if (r.red || r.sat) g += `<rect x="0" y="${i * R}" width="${W}" height="${R}" fill="#151515"/>`; });
+  [-2, -1, 0, 1, 2].forEach(m => { g += `<line x1="${mx(m)}" x2="${mx(m)}" y1="0" y2="${D.dim * R}" stroke="#232323"/>`; });
+  if (D.mAvg != null) g += `<line x1="${mx(D.mAvg)}" x2="${mx(D.mAvg)}" y1="0" y2="${D.dim * R}" stroke="#EFEEEA" stroke-dasharray="3 4" opacity=".6"/>`;
+  if (D.sAvg != null) g += `<line x1="${sx(D.sAvg)}" x2="${sx(D.sAvg)}" y1="0" y2="${D.dim * R}" stroke="${SLEEP_C}" stroke-dasharray="3 4" opacity=".7"/>`;
+  g += poly(D.sleeps, sx, SLEEP_C) + poly(D.moods, mx, '#EFEEEA');
+  D.sleeps.forEach((v, i) => { if (v != null) g += `<circle cx="${sx(v).toFixed(1)}" cy="${y(i)}" r="2.5" fill="${SLEEP_C}"/>`; });
+  D.moods.forEach((v, i) => { if (v != null) g += `<rect x="${(mx(v) - 2.5).toFixed(1)}" y="${y(i) - 2.5}" width="5" height="5" fill="#EFEEEA"/>`; });
+  const head = `<svg width="${W}" height="76" viewBox="0 -12 ${W} 76" aria-hidden="true" class="mlax"><text x="0" y="14" fill="#EFEEEA" font-size="12" font-weight="500">― 気分</text>
+    ${[-2, -1, 0, 1, 2].map(m => `<text x="${mx(m)}" y="34" fill="#B0AFAA" font-size="11" text-anchor="middle">${m > 0 ? '+' + m : m < 0 ? '−' + -m : 0}</text>`).join('')}
+    <text x="${W}" y="14" fill="${SLEEP_C}" font-size="12" font-weight="500" text-anchor="end">睡眠（h） ―</text>
+    ${[4, 5, 6, 7, 8, 9].map(s => `<text x="${sx(s)}" y="54" fill="${SLEEP_C}" font-size="11" text-anchor="middle">${s}</text>`).join('')}</svg>`;
+  return { head, body: `<svg width="${W}" height="${H}" role="img" aria-label="日ごとの気分と睡眠時間の折れ線グラフ" class="mlch">${g}</svg>` };
+}
+
+function mlDiamond(sc) {
+  const cx = 190, cy = 120, RR = 100, v = x => x == null ? 0 : x;
+  const pts = (t, r, b, l) => `${cx},${cy - RR * t / 5} ${cx + RR * r / 5},${cy} ${cx},${cy + RR * b / 5} ${cx - RR * l / 5},${cy}`;
+  const f = x => x == null ? '—' : r1(x).toFixed(1);
+  return `<svg width="380" height="240" viewBox="0 0 380 240" role="img" aria-label="総合評価 心 ${f(sc.kokoro)}、技 ${f(sc.gi)}、体 ${f(sc.tai)}、Task ${f(sc.task)}" class="mldi">
+    ${[1, 2, 3, 4, 5].map(k => `<polygon points="${pts(k, k, k, k)}" fill="none" stroke="#2C2C2C"/>`).join('')}
+    <line x1="190" y1="20" x2="190" y2="220" stroke="#3A3A3A"/><line x1="90" y1="120" x2="290" y2="120" stroke="#3A3A3A"/>
+    <polygon points="${pts(v(sc.kokoro), v(sc.tai), v(sc.task), v(sc.gi))}" fill="rgba(255,110,131,.3)" stroke="${ROSE}" stroke-width="2" stroke-linejoin="round"/>
+    <text x="190" y="12" text-anchor="middle">心 <tspan>${f(sc.kokoro)}</tspan></text>
+    <text x="300" y="125">体 <tspan>${f(sc.tai)}</tspan></text>
+    <text x="80" y="125" text-anchor="end">技 <tspan>${f(sc.gi)}</tspan></text>
+    <text x="190" y="238" text-anchor="middle">Task <tspan>${f(sc.task)}</tspan></text></svg>`;
+}
+
+function mlHtml(D) {
+  const [y, m] = D.ym.split('-').map(Number), nm = +ymAdd(D.ym, 1).slice(5);
+  const nH = D.habits.length, hw = Math.max(140, nH * 28), lw = 448 - (hw - 140); // more than 5 habits: the log column gives up room
+  const ch = mlChart(D), mr = monthRec(D.ym);
+  const dayRow = r => `<button type="button" class="mlr${r.red || r.sat ? ' we' : ''}" data-m="day" data-d="${r.s}" aria-label="${r.d}日の記録を直す">
+    <span class="dn"><b class="${r.red ? 'red' : r.sat ? 'sat' : ''}">${r.d}</b><span class="${r.red ? 'red' : r.sat ? 'sat' : 'k'}">${r.wd}</span></span>
+    <span class="lg${r.memo ? '' : ' no'}">${r.memo ? esc(r.memo) : '—'}</span></button>`;
+  const mos = D.rows.map((r, i) => `<div class="mmr">${D.habits.map(h => `<span class="c${h.cells[i]}"></span>`).join('')}</div>`).join('');
+  const mxw = Math.max(1, ...D.weeks);
+  const notes = mr.notes.filter(n => !n.deletedAt);
+  return `<div class="mll" style="--lw:${lw}px;--hw:${hw}px">
+    <div class="mlh"><div class="mlt"><h1>${MON[m - 1]}</h1><div class="k2">${y} · Monthly Log${D.cur ? '（途中経過）' : ''}</div></div>
+      <div class="mlnav"><button type="button" class="mlb tx" data-m="close">閉じる</button><button type="button" class="mlb" data-m="prev" aria-label="前の月">‹</button><button type="button" class="mlb" data-m="next" aria-label="次の月">›</button></div></div>
+    <div class="mlch-h"><div class="lc k2"><span style="width:56px">日付</span><span>Daily Log（1行の気づき）</span></div>
+      <div class="hc">${D.habits.map(h => `<div title="${esc(h.title)}"><span class="hn">${esc(h.name)}</span><span class="hsq" style="background:${h.c}"></span></div>`).join('') || '<span class="k3 none">習慣は<br>まだありません</span>'}</div>${ch.head}</div>
+    <div class="mlbody"><div class="lc">${D.rows.map(dayRow).join('')}</div><div class="hc mos">${mos}</div>${ch.body}</div>
+    <div class="mlf"><div class="lc k2">記録した日 <b>${D.logDays}</b> / ${D.span}日</div>
+      <div class="hc">${D.habits.map(h => `<span>${h.pct == null ? '—' : Math.round(h.pct * 100)}</span>`).join('')}</div>
+      <div class="av"><span>平均 <b>${D.mAvg == null ? '—' : signed(D.mAvg)}</b></span><span>平均 <b class="sl">${D.sAvg == null ? '—' : r1(D.sAvg).toFixed(1)}</b>${D.sAvg == null ? '' : '<i class="sl">h</i>'}</span></div></div>
+  </div>
+  <div class="mlrt">
+    <section><h2 class="h2s">総合評価　心・技・体・Task（5点満点）</h2>${mlDiamond(D.sc)}
+      <div class="leg"><span>心＝気分の平均</span><span>体＝睡眠の平均（目標7h）</span><span>技＝習慣の達成率（予定日比）</span><span>Task＝完了 ÷（完了＋持ち越し）</span></div></section>
+    <section class="tk"><h2 class="h2s">TASK　${D.cur ? '今月' : m + '月'}やったこと（繰り返し以外）</h2>
+      <div class="tkh"><div class="big"><b>${D.done.length}</b><span>件 完了</span><span class="k2">先月 ${D.prevDone}件</span></div>
+        <div class="wk" role="img" aria-label="週ごとの完了数 ${D.weeks.join('、')}">${D.weeks.map((n, i) => `<div><span>${n}</span><i style="height:${Math.round(n / mxw * Math.min(42, mxw * 6))}px"></i><span class="k3">${i + 1}週</span></div>`).join('')}</div></div>
+      <div class="dl" id="mldone">${D.done.map(t => { const l = labelOf(t); return `<div class="dr"><span class="ck"></span><span class="sq" style="background:${l ? showColor(l.color) : 'transparent'}"></span><span class="tt">${esc(t.title) || '（無題）'}</span><span class="k3">${md(ldate(t.completedAt))}</span></div>`; }).join('') || '<p class="k3" style="margin:4px 0">完了したタスクはまだありません。</p>'}</div>
+      <button type="button" class="more" id="mlmore" data-m="all" hidden></button></section>
+    <section><h2 class="h2b">&gt; 持ち越し<b>${D.carry.length}</b><span>件</span></h2>
+      ${D.carry.slice(0, 4).map(x => `<div class="cr"><span class="gt">&gt;</span><span class="tt">${esc(x.t.title) || '（無題）'}</span><span class="k2">${x.n}回目</span></div>`).join('')}
+      ${D.carry.length > 4 ? `<div class="k2" style="line-height:24px">ほか ${D.carry.length - 4}件</div>` : ''}</section>
+    <section><h2 class="h2b">↓ ${nm}月は…</h2>
+      ${notes.map(n => `<div class="nr"><button type="button" class="nt" data-m="nedit" data-i="${n.id}"><span>${esc(n.text)}</span></button>${n.sentAt ? '<span class="sent">送済み</span>' : `<button type="button" class="mlbtn" data-m="send" data-i="${n.id}">Inboxへ</button>`}</div>`).join('')}
+      ${ML.adding ? `<div class="nr"><input type="text" id="mlnew" class="mlin" placeholder="${nm}月にやりたいこと・変えたいこと" enterkeyhint="done" autocomplete="off"><button type="button" class="mlbtn" data-m="addok">追加</button></div>` : ''}
+      <div class="hr"><span>${D.hint ? `ヒント：睡眠6h未満の日（${D.hint.n}日）は気分 ${D.hint.lo}、それ以外は ${D.hint.hi}` : ''}</span><button type="button" class="mlbtn gh" data-m="add">＋ 書く</button></div></section>
+  </div>${ML.edit ? mlEdit(ML.edit) : ''}${ML.all ? mlAll(D) : ''}`;
+}
+function mlEdit(id) {
+  const d = S.days.get(id) || { mood: null, sleep: null, memo: '' };
+  return `<div class="mld" data-m="eclose"><div class="mldb" role="dialog" aria-label="${mdw(id)} の記録">
+    <div class="mldh"><b>${mdw(id)}</b><button type="button" class="lnk" data-m="eclose">閉じる</button></div>
+    <div class="dlr"><span class="dll">気分</span><div class="mood" role="group" aria-label="気分">${[-2, -1, 0, 1, 2].map(v => `<button type="button" data-m="emood" data-v="${v}" class="${d.mood === v ? 'on' : ''}" aria-pressed="${d.mood === v}">${moodTxt(v)}</button>`).join('')}</div></div>
+    <div class="dlr"><span class="dll">睡眠</span><div class="slp"><button type="button" data-m="esleep" data-v="-1" aria-label="30分減らす">−</button><span class="sv${d.sleep == null ? ' k' : ''}">${d.sleep == null ? '—' : d.sleep.toFixed(1) + 'h'}</span><button type="button" data-m="esleep" data-v="1" aria-label="30分増やす">＋</button>${d.sleep != null ? '<button type="button" class="x" data-m="esleepclr" aria-label="睡眠を消す">×</button>' : ''}</div></div>
+    <div class="dlr"><span class="dll">気づき</span><input type="text" class="dlm" id="mlmemo" value="${esc(d.memo || '')}" placeholder="1行で" enterkeyhint="done" autocomplete="off"></div></div></div>`;
+}
+function mlAll(D) {
+  return `<div class="mld" data-m="aclose"><div class="mldb wide" role="dialog" aria-label="完了したタスク">
+    <div class="mldh"><b>${+D.ym.slice(5)}月に完了したタスク ${D.done.length}件</b><button type="button" class="lnk" data-m="aclose">閉じる</button></div>
+    <div class="alist">${D.done.map(t => { const l = labelOf(t); return `<div class="dr"><span class="ck"></span><span class="sq" style="background:${l ? showColor(l.color) : 'transparent'}"></span><span class="tt">${esc(t.title) || '（無題）'}</span><span class="k3">${md(ldate(t.completedAt))}</span></div>`; }).join('')}</div></div></div>`;
+}
+function mlFit() {
+  const w = $('#mlog'); if (!w || w.hidden) return;
+  const s = Math.min(innerWidth / 1440, innerHeight / 1040, 1.5);
+  const st = $('#mls'); st.style.transform = `scale(${s})`;
+  st.style.left = Math.max(0, (innerWidth - 1440 * s) / 2) + 'px'; st.style.top = Math.max(0, (innerHeight - 1040 * s) / 2) + 'px';
+}
+function mlRender() {
+  if (!ML.open) return;
+  const st = $('#mls'), D = mlData(ML.ym); st.innerHTML = mlHtml(D);
+  // show as many done tasks as fit; the rest go behind 「ほか N件を見る」
+  const box = $('#mldone'), rows = [...box.querySelectorAll('.dr')], more = $('#mlmore');
+  if (rows.length) {
+    let hidden = 0; const lim = () => box.getBoundingClientRect().bottom;
+    more.hidden = false; more.textContent = 'ほか 0件を見る';
+    for (let i = rows.length - 1; i >= 0 && rows[i].getBoundingClientRect().bottom > lim() + .5; i--) { rows[i].hidden = true; hidden++; }
+    if (hidden) more.textContent = `ほか ${hidden}件を見る`; else more.hidden = true;
+  }
+  mlFit();
+}
+function mlOpen(ym) {
+  ML.open = true; ML.ym = ym || ML.ym || ymAdd(today().slice(0, 7), -1); ML.adding = false; ML.edit = null; ML.all = false;
+  $('#mlog').hidden = false; document.body.classList.add('mlon');
+  if (location.hash !== '#log') history.replaceState(history.state, '', '#log');
+  mlRender(); if (SY.on) sync();
+}
+function mlClose() {
+  ML.open = false; $('#mlog').hidden = true; document.body.classList.remove('mlon');
+  history.replaceState(history.state, '', location.pathname + location.search); render();
+}
+function mlMemoSave() {
+  const el = $('#mlmemo'); if (!el || !ML.edit) return;
+  const d = dayRec(ML.edit), v = el.value.trim(); if ((d.memo || '') !== v) { d.memo = v; saveDay(d); }
+}
+function mlAddNote() {
+  const el = $('#mlnew'), v = el ? el.value.trim() : '';
+  if (v) { const m = monthRec(ML.ym); m.notes.push({ id: uid(), text: v, sentAt: null, taskId: null, createdAt: now() }); saveMonth(m); }
+  ML.adding = false; mlRender();
+}
+$('#mlog').addEventListener('click', e => {
+  const el = e.target.closest('[data-m]'); if (!el) return;
+  const a = el.dataset.m;
+  if ((a === 'eclose' || a === 'aclose') && el.classList.contains('mld') && e.target !== el) return; // tap inside the dialog
+  switch (a) {
+    case 'close': mlClose(); break;
+    case 'prev': ML.ym = ymAdd(ML.ym, -1); ML.adding = false; mlRender(); break;
+    case 'next': ML.ym = ymAdd(ML.ym, 1); ML.adding = false; mlRender(); break;
+    case 'day': ML.edit = el.dataset.d; mlRender(); break;
+    case 'eclose': mlMemoSave(); ML.edit = null; mlRender(); break;
+    case 'emood': case 'esleep': case 'esleepclr': {
+      mlMemoSave(); const d = dayRec(ML.edit), v = +el.dataset.v;
+      if (a === 'emood') d.mood = d.mood === v ? null : v;
+      else if (a === 'esleep') d.sleep = d.sleep == null ? 7 : Math.max(0, Math.min(16, d.sleep + v * .5));
+      else d.sleep = null;
+      saveDay(d); mlRender(); break; }
+    case 'all': ML.all = true; mlRender(); break;
+    case 'aclose': ML.all = false; mlRender(); break;
+    case 'add': ML.adding = true; mlRender(); $('#mlnew')?.focus(); break;
+    case 'addok': mlAddNote(); break;
+    case 'send': {
+      const m = monthRec(ML.ym), n = m.notes.find(x => x.id === el.dataset.i); if (!n || n.sentAt) break;
+      const t = newTask({ title: n.text, list: 'inbox' }); saveTask(t);
+      n.sentAt = now(); n.taskId = t.id; saveMonth(m); mlRender(); toast('Inbox に入れました'); break; }
+    case 'nedit': {
+      const m = monthRec(ML.ym), n = m.notes.find(x => x.id === el.dataset.i); if (!n) break;
+      const v = prompt('メモを直す（空にすると消します）', n.text); if (v === null) break;
+      if (!v.trim()) { if (!confirm('このメモを消しますか？')) break; m.notes = m.notes.filter(x => x !== n); }
+      else n.text = v.trim();
+      saveMonth(m); mlRender(); break; }
+  }
+});
+$('#mlog').addEventListener('keydown', e => {
+  if (e.target.id === 'mlnew' && e.key === 'Enter' && !ime(e)) { e.preventDefault(); mlAddNote(); }
+  if (e.target.id === 'mlmemo' && e.key === 'Enter' && !ime(e)) { e.preventDefault(); mlMemoSave(); ML.edit = null; mlRender(); }
+});
+$('#mlog').addEventListener('change', e => { if (e.target.id === 'mlmemo') mlMemoSave(); });
+document.addEventListener('keydown', e => {
+  if (!ML.open || e.target.matches('input,textarea')) return;
+  if (e.key === 'Escape') { if (ML.edit || ML.all) { ML.edit = null; ML.all = false; mlRender(); } else mlClose(); }
+  if (e.key === 'ArrowLeft') { ML.ym = ymAdd(ML.ym, -1); mlRender(); }
+  if (e.key === 'ArrowRight') { ML.ym = ymAdd(ML.ym, 1); mlRender(); }
+});
+window.addEventListener('resize', mlFit);
+
 async function loadAll() {
   const [ts, ps, ls, ms, ds, mo] = await Promise.all(['tasks', 'projects', 'labels', 'meta', 'days', 'months'].map(getAll));
   S.tasks = new Map(ts.map(x => [x.id, x])); S.projects = new Map(ps.map(x => [x.id, x])); S.labels = new Map(ls.map(x => [x.id, x]));
@@ -1297,7 +1571,7 @@ window.addEventListener('online', () => { if (SY.on) sync(); });
   if (!S.meta.flushReset) { S.meta.flushReset = 1; S.meta.footerFlush = false; saveMeta(); }
   rollover(today()); applyLayout();
   history.replaceState({ d: 0 }, '');
-  render(); checkBackup(); sessionStorage.removeItem('gtd-resume-stt');
+  render(); if (location.hash === '#log') mlOpen(); checkBackup(); sessionStorage.removeItem('gtd-resume-stt');
   if (SY.on) sync();
   navigator.storage?.persist?.();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js');
