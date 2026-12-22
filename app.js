@@ -1,7 +1,7 @@
 /* GTD — local-first PWA (IndexedDB), optional sync through Supabase. No build step. */
 'use strict';
 (() => {
-const VERSION = '0.7.2';
+const VERSION = '0.7.3';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -129,12 +129,19 @@ function repLabel(r) {
 // option A: only one live occurrence; the next one is created when this one is completed
 function spawnNext(t) {
   const base = t.when && t.when > today() ? t.when : today();
-  const next = repNext(t.repeat, base); if (!next) return null;
+  // the id is made from series + date, so two devices that complete the same occurrence make one next task, not two
+  const root = t.repeatOf || t.id; let next = repNext(t.repeat, base), id, old;
+  for (; next; next = repNext(t.repeat, next)) {
+    id = root + '@' + next; old = S.tasks.get(id);
+    if (id !== t.id && !(old && (old.completedAt || old.skipped))) break; // that day is already done or skipped: look further
+  }
+  if (!next) return null;
+  if (live(old)) { t.spawnedId = old.id; saveTask(t); return old; }
   const off = t.deadline && t.when ? diffDays(t.when, t.deadline) : null;
-  const n = newTask({ title: t.title, notes: t.notes, when: next, deadline: off !== null ? addDays(next, off) : null, leadDays: t.leadDays, list: t.list,
-    labelId: t.labelId, projectId: t.projectId, repeat: t.repeat, habit: !!t.habit, short: t.short || '', repeatOf: t.repeatOf || t.id, order: Date.now() });
+  const n = newTask({ id, title: t.title, notes: t.notes, when: next, deadline: off !== null ? addDays(next, off) : null, leadDays: t.leadDays, list: t.list,
+    labelId: t.labelId, projectId: t.projectId, repeat: t.repeat, habit: !!t.habit, short: t.short || '', repeatOf: root, order: Date.now() });
   saveTask(n);
-  kids(t.id).forEach(k => saveTask(newTask({ title: k.title, notes: k.notes, parentId: n.id, order: k.order })));
+  kids(t.id).forEach(k => { const src = k.src || k.id; saveTask(newTask({ id: n.id + ':' + src, src, title: k.title, notes: k.notes, parentId: n.id, order: k.order })); });
   t.spawnedId = n.id; saveTask(t);
   return n;
 }
@@ -142,6 +149,17 @@ function unspawn(t) {
   const n = t.spawnedId && S.tasks.get(t.spawnedId);
   if (live(n) && !n.completedAt) { const d = now(); [n, ...kids(n.id)].forEach(x => { x.deletedAt = d; saveTask(x); }); }
   t.spawnedId = null;
+}
+// a series has one open occurrence; if sync brought in more (made by v0.7.2 or older, or while offline), keep the newest
+function dedupeRepeats() {
+  const open = new Map(); let n = 0;
+  for (const t of tops()) if (t.repeat && active(t) && !t.reopened) { const k = t.repeatOf || t.id; if (!open.has(k)) open.set(k, []); open.get(k).push(t); }
+  for (const l of open.values()) {
+    if (l.length < 2) continue;
+    l.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || '') || a.id.localeCompare(b.id)).pop(); // same answer on every device
+    const d = now(); l.forEach(t => { t.spawnedId = null; [t, ...kids(t.id)].forEach(x => { x.deletedAt = d; saveTask(x); }); n++; }); // no spawnedId: not a "skipped" day on the Monthly Log
+  }
+  return n;
 }
 function fixRepeatWhen(t) {
   const td = today(); const from = t.when && t.when >= td ? t.when : td;
@@ -203,15 +221,16 @@ function flushSub() { // keep a typed-but-not-entered subtask
   saveTask(newTask({ title: v, parentId: p.id, order: Date.now() }));
   return true;
 }
-function rollover(td) { // leftover dated tasks move forward to today
-  for (const t of tops()) if (active(t) && t.when && t.when < td) { if (!t.plan0 && !t.repeat) t.plan0 = t.when; t.when = td; saveTask(t); } // plan0: first planned day, for 持ち越し on the Monthly Log
+// leftover dated tasks count as today. Only in memory, never saved by itself: saving would make a stale copy look newer
+// than a completion made on another device, and sync would undo that completion
+function rollover(td) {
+  for (const t of tops()) if (active(t) && t.when && t.when < td) { if (!t.plan0 && !t.repeat) t.plan0 = t.when; t.when = td; } // plan0: first planned day, for 持ち越し on the Monthly Log
 }
 let lastDay = today();
 const GEAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.4 7.4 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.4 7.4 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.4 7.4 0 0 0 1.7 1l.4 2.5h4l.4-2.5a7.4 7.4 0 0 0 1.7-1l2.4 1 2-3.4ZM13 15.5A3.5 3.5 0 1 1 13 8.5a3.5 3.5 0 0 1 0 7Z" transform="translate(-1 0)"/></svg>';
 function render(anim) {
   flushSub();
-  if (today() !== lastDay) rollover(today());
-  const td = today(); lastDay = td;
+  const td = today(); lastDay = td; rollover(td); // every time: sync may have brought in leftover tasks
   const c = cur(); let h;
   switch (c.v) {
     case 'inbox': h = vInbox(td); break;
@@ -531,7 +550,7 @@ $('#toastu').addEventListener('click', () => { const f = undoFn; undoFn = null; 
 
 async function toggleDone(id, rowEl) {
   const t = S.tasks.get(id); if (!t) return;
-  if (t.completedAt) { t.completedAt = null; if (t.repeat) unspawn(t); await saveTask(t); render(); return; }
+  if (t.completedAt) { t.completedAt = null; if (t.repeat) { unspawn(t); t.reopened = true; } await saveTask(t); render(); return; }
   const ok = openKids(t.id);
   let alsoKids = [];
   if (ok.length) {
@@ -1217,7 +1236,7 @@ function sync(manual) {
   syncing = (async () => {
     let got = 0;
     try {
-      await push(); got = await pull();
+      got = await pull(); got += dedupeRepeats(); await push();
       SY.last = now(); SY.err = null; await saveSync();
       if (manual) toast(got ? `同期しました（${got}件を受け取りました）` : '同期しました');
     } catch (e) {
