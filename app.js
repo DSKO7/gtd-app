@@ -1,7 +1,7 @@
 /* GTD — local-first PWA (IndexedDB), optional sync through Supabase. No build step. */
 'use strict';
 (() => {
-const VERSION = '0.7.3';
+const VERSION = '0.7.4';
 
 /* ---------- small helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -1118,15 +1118,33 @@ function screenInfo() { // shown in settings so a gap under the footer can be me
 function applyLayout() { document.documentElement.classList.toggle('flush', !!S.meta.footerFlush); }
 
 /* ---------- updates ---------- */
+let updating = false;
 async function checkUpdate() {
-  let latest;
-  try { const txt = await (await fetch('app.js?check=' + Date.now(), { cache: 'no-store' })).text(); latest = (txt.match(/const VERSION = '([^']+)'/) || [])[1]; }
-  catch { toast('ネットにつながっていないため確認できません'); return; }
-  if (!latest || latest === VERSION) { toast(`最新版です（v${VERSION}）`); return; }
-  toast(`v${latest} に更新しています…`);
-  try { const reg = await navigator.serviceWorker?.getRegistration(); await reg?.update(); } catch {}
-  try { for (const k of await caches.keys()) await caches.delete(k); } catch {}
-  setTimeout(() => location.reload(), 600);
+  if (updating) return;
+  updating = true;
+  try {
+    let latest;
+    // sw.js names the version on the server; ?check makes our own service worker leave the request alone (its cache would answer with the old version)
+    try { const r = await fetch('sw.js?check=' + Date.now(), { cache: 'no-store' }); if (r.ok) latest = ((await r.text()).match(/const CACHE = 'gtd-v([^']+)'/) || [])[1]; } catch {}
+    if (!latest) { toast('最新版を確認できませんでした。通信状態を確かめてください'); return; }
+    if (latest === VERSION) { toast(`最新版です（v${VERSION}）`); return; }
+    toast(`v${latest} に更新しています…`);
+    if (await installUpdate()) location.reload();
+    else toast('更新できませんでした。少し待ってからもう一度お試しください');
+  } finally { updating = false; }
+}
+// true once the new version is stored on the device and in charge; the old one stays usable if the download fails
+async function installUpdate() {
+  const reg = await navigator.serviceWorker?.getRegistration();
+  if (!reg) return true;
+  try { await reg.update(); } catch { return false; }
+  const w = reg.installing || reg.waiting;
+  if (!w) return true; // already in charge, only this screen is old
+  return new Promise(done => {
+    const look = () => { if (w.state === 'activated') done(true); else if (w.state === 'redundant') done(false); };
+    w.addEventListener('statechange', look); look();
+    setTimeout(() => done(false), 30000);
+  });
 }
 // a new version took over in the background: reload once so the screen uses it
 if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
